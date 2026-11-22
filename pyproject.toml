@@ -1,0 +1,34 @@
+[project]
+name = "groww-claude"
+version = "0.1.0"
+description = "Personal read-only Groww dashboard (Flask)"
+requires-python = ">=3.12"
+dependencies = [
+    "flask>=3.1.3",
+    "growwapi>=1.5.0",
+    "python-dotenv>=1.2.4",
+]
+
+[project.scripts]
+groww-claude = "groww_claude:main"
+
+[build-system]
+requires = ["uv_build>=0.12.16,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
