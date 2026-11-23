@@ -1,8 +1,18 @@
 # groww-claude
 
-A local, **read-only** dashboard for a Groww account, built with Flask and the official
-[`growwapi`](https://pypi.org/project/growwapi/) SDK. It shows profile, funds/margins,
-holdings, positions and a locally stored watchlist. It never places, modifies or cancels orders.
+A local, **read-only** trading workbench for a Groww account, built with Flask and the official
+[`growwapi`](https://pypi.org/project/growwapi/) SDK. It never places, modifies or cancels orders.
+
+- **Dashboard:** profile, funds/margins, holdings, positions
+- **Watchlists:** named lists stored in the database. Groww's Trade API has no watchlist
+  endpoint, so lists can't be pulled from the Groww app; you can import them from your
+  holdings, today's positions, or a CSV file instead
+- **Strategies:** one live page per strategy (side panel), with green/red ticker tiles,
+  alerts, position sizing and a 5-minute candle chart; refreshes every 5 min in market hours
+- **Backtest:** run any strategy on a watchlist and date range with 5-minute Groww data
+- **Trade journal:** record each buy and sell separately (partial exits, selling days later),
+  see open positions and realised P&L (matched first in, first out), edit any entry, and
+  convert an intraday buy to MTF
 
 ## Setup
 
@@ -22,6 +32,81 @@ or from `GROWW_API_KEY` / `GROWW_API_SECRET` (env or `.env`). Both `keys` and `.
 and blocked by a pre-commit hook. Approval-type keys must be approved daily in Groww's
 Trading APIs settings; the app re-authenticates automatically when the daily token expires.
 
+## Database (Postgres)
+
+One-time install, using Homebrew:
+
+```bash
+brew install postgresql@17
+```
+
+```bash
+brew services start postgresql@17
+```
+
+```bash
+/usr/local/opt/postgresql@17/bin/createdb groww
+```
+
+The app creates its tables on first run.
+
+### No Postgres? Use SQLite
+
+Choose the database in `config.toml`:
+
+```toml
+[database]
+backend = "auto"        # "postgres", "sqlite", or "auto"
+postgres_url = "postgresql+psycopg://localhost/groww"
+sqlite_path = "data/groww.db"
+```
+
+- `postgres`: Postgres only (shows an error if it isn't running)
+- `sqlite`: a local file at `sqlite_path`, nothing to install
+- `auto` (default): Postgres if it's reachable, otherwise SQLite
+
+The side panel shows which database is in use. Postgres and SQLite are separate databases, so
+watchlists and journal entries don't move between them when you switch. `DATABASE_URL` in the
+environment overrides the file. `config.toml` also holds the port and the default data source.
+
+### Downloading only missing candles
+
+Candles are cached in the database per ticker. With `cache_mode = "incremental"` (default,
+`[data]` in `config.toml`) the app only asks Groww for what it doesn't have:
+
+- past days never downloaded, grouped into runs of consecutive missing days (days already
+  stored are never re-requested, even if they sit between missing ones), up to
+  `max_days_per_request` days (Groww's max is 30) per request;
+- for today (or any day stored mid-session), only the candles after the last stored one,
+  and no request at all if no new 5-minute candle has closed yet.
+
+Set `cache_mode = "refresh"` to re-download the full range every time. The backtest summary
+and the strategy page show how many Groww requests were made.
+
+### Groww API rate limits
+
+Groww limits each request *type* separately (shared by every API of that type). The app
+enforces these before sending anything, on top of an overall cap of 8 requests/second:
+
+| Type | Used for | Default (per second, per minute) |
+|---|---|---|
+| auth | daily access token (Groww also caps it at 150/day) | 5, 30 |
+| live_data | LTP / quotes | 10, 300 |
+| non_trading | profile, holdings, positions, margin | 20, 500 |
+| historical | 5-minute candles (not documented by Groww, so a cautious guess) | 3, 100 |
+
+If Groww still answers "rate limit breached", the request waits and retries (1s, 2s, 4s, 8s)
+and other requests of that type pause too. All of this is in `config.toml` under `[groww]`
+and `[groww.limits]`. Candles are fetched in 30-day blocks (Groww's maximum for 5-minute
+data), so a backtest needs only one or two requests per ticker.
+
+## Market data
+
+Strategy pages and backtests need Groww's historical candle API. If your API key returns
+"Access forbidden", enable market/historical data access for it on Groww. Until then, pick
+**Sample (synthetic)** in the Data dropdown (or start with `DATA_SOURCE=sample`) to try
+everything with generated candles. Sample and real candles are stored separately.
+
 ## Start the server
 
 From the project folder:
@@ -32,7 +117,7 @@ uv run groww-claude
 ```
 
 Then open http://127.0.0.1:5050. The server only listens on your own machine.
-To use another port: `FLASK_PORT=8000 uv run groww-claude`.
+To use another port, change `port` in `config.toml` (or run `FLASK_PORT=8000 uv run groww-claude`).
 
 To run it in the background and keep your terminal free:
 
@@ -57,6 +142,22 @@ lsof -i tcp:5050
 
 If it refuses to stop, force it with `kill -9 $(lsof -ti tcp:5050)`.
 
+## Logging
+
+Logs go to the terminal and to `logs/groww-claude.log` (rotated at ~5 MB, 5 old files
+kept; `logs/` is git-ignored). Configure it in the `[logging]` section of `config.toml`:
+
+- `level`: `INFO` (default) logs logins, candle downloads, scans, backtests, each `/api`
+  request with timing, journal/watchlist/decision changes, and every error.
+  `DEBUG` adds every Groww API call with its duration.
+- `[logging.levels]`: per-module levels, e.g. `"groww_claude.broker" = "DEBUG"` to trace
+  only Groww calls.
+- `console`, `file` (`""` turns the file off), `max_bytes`, `backup_count`, `format`.
+
+The Groww API key, secret and anything that looks like an access token are masked as
+`***` before any line is written. In code, every module just uses
+`log = logging.getLogger(__name__)`; `logging_setup.py` decides where it goes.
+
 ## Dev
 
 ```bash
@@ -64,7 +165,116 @@ uv run pytest
 uv run ruff check . && uv run ruff format .
 ```
 
-## Notes
+## Architecture
 
-- Groww's Trade API has no watchlist endpoint, so the watchlist lives in `data/watchlist.json`.
-- Live prices (LTP) need Groww's live-data access; without it the watchlist shows symbols without prices.
+The code is split so each kind of change touches one place:
+
+```
+src/groww_claude/
+  strategies/        Strategy plug-ins. base.py = interface, __init__.py = registry
+    sma_cross.py         watchlist-sma-cross
+    sma_volume_cross.py  watchlist-sma-volume-cross (extends sma_cross via buy_filter())
+  marketdata.py      Candle sources (registry) + database cache (incremental downloads)
+  broker.py          Read-only Groww client: rate limits per request type, retries
+  signals.py         Labels raw signals as BUY / SELL (exit) / SHORT, same for all strategies
+  live.py            Ticker tiles, alerts and chart data for any strategy
+  backtest.py        Backtester for any strategy (long, optional shorts)
+  charges.py         Trading charges (rates from config.toml)
+  journal.py         Trade journal: buy/sell entries, FIFO matching, MTF
+  decisions.py       Taken / Not taken records
+  watchlist.py       Watchlists
+  config.py, db.py, services.py   settings, tables, shared services
+  logging_setup.py   logging from config.toml, secret redaction
+  web/               One Flask blueprint per feature (pages, account, watchlists,
+                     strategies, decisions, journal); web/common.py = shared helpers
+  templates/         Pages. _controls.html, _params.html, _chart.html = shared pieces
+```
+
+Rules of thumb: strategies only turn candles into BUY/SELL signals; everything else
+(labelling, sizing, alerts, charts, backtests, charges) is generic and works for every
+strategy. Web code never mentions a specific strategy or data source.
+
+### Adding a strategy
+
+1. Create `src/groww_claude/strategies/my_strategy.py`:
+
+```python
+from . import register
+from .base import BUY, NONE, SELL, Indicator, Param, Strategy
+
+
+@register
+class MyStrategy(Strategy):
+    slug = "my-strategy"  # URL: /strategies/my-strategy
+    name = "My strategy"  # side panel + dropdowns
+    description = "One or two sentences shown on its page."
+    params = [  # become form fields on its page and in Backtest
+        Param("ema_length", "EMA length", 9, "int", 2, 200),
+        Param("capital", "Capital per ticker (₹)", 300_000, "float", 1),
+        Param("square_off_time", "Intraday square-off", "15:20", "time"),
+    ]
+    indicators = [Indicator("ema", "EMA", "#f5a623")]  # drawn on charts, shown on tiles
+
+    def lookback_days(self) -> int:  # history needed to warm up indicators
+        return 2
+
+    def compute(self, bars):
+        df = bars.copy()
+        df["ema"] = df["close"].ewm(span=self.settings["ema_length"]).mean()
+        df["signal"] = NONE
+        df.loc[df["close"] > df["ema"], "signal"] = BUY  # your entry rule
+        df.loc[df["close"] < df["ema"], "signal"] = SELL  # your exit rule
+        df["side"] = df["signal"].where(df["signal"] != NONE).ffill().fillna(SELL).astype(int)
+        return df
+```
+
+2. Restart the server. It appears in the side panel with its own live page (tiles,
+   alerts, chart, Taken/Not taken, short-sell toggle, auto-refresh), in the Backtest
+   dropdown with its params, and in the journal's strategy list. No other file changes.
+
+Useful hooks on `Strategy`: `size(price)` (default: `capital` ÷ price),
+`square_off()` (default: the `square_off_time` param or 15:20), `lookback_days()`.
+To build a variant of an existing strategy, subclass it, as `sma_volume_cross.py` does.
+
+### Adding a data source
+
+Implement `fetch(symbol, start, end) -> list[Bar]` with a stable `name` and
+`max_days_per_request`, then register it in `marketdata.py` (or any imported module):
+
+```python
+register_source(SourceSpec("mysource", "My data", lambda broker: MySource()))
+```
+
+It shows up in every Data dropdown and is cached in the database like Groww data.
+
+### Adding a feature/page
+
+Add a template, then a module in `web/` with a `bp = Blueprint(...)`, and list it in
+`web/__init__.py`. Put the logic in its own module next to `journal.py`/`decisions.py`
+so it can be tested without Flask.
+
+## watchlist-sma-cross rules
+
+- SMA (default 20) of 5-minute closes, running continuously across days.
+- **BUY alert:** green candle that crosses the SMA and closes above it.
+- **SELL alert:** red candle that crosses the SMA and closes below it.
+- No alerts from candles starting before 09:25 (configurable).
+- Tile colour = side of the latest alert (before any alert: price vs SMA).
+- Size = floor(₹3,00,000 ÷ price) per ticker.
+- Backtest: enter at the BUY candle's close; exit at a SELL candle's close or the 15:20
+  candle, whichever is first. Long only.
+
+## Watchlist SMA-Volume cross
+
+Same rules as watchlist-sma-cross, plus one filter on buys: the green candle's volume must
+be greater than the combined volume of the previous 3 candles (configurable as
+"Volume vs previous N candles"). Sell alerts are unchanged. It lives in
+`strategies/sma_volume_cross.py` and reuses the SMA cross code through its `buy_filter()` hook.
+
+## Backtest charges
+
+Backtests subtract Groww's intraday equity charges by default (untick "Include Groww charges"
+to see gross results): brokerage (0.1%, max ₹20, min ₹5 per order), STT (0.025% sell),
+stamp duty (0.003% buy), exchange fee, SEBI fee, NSE IPFT and 18% GST. The results show
+gross P&L, total charges with a breakdown, and net P&L. The rates are in the `[charges]`
+section of `config.toml`, so you can update them if Groww changes its pricing.

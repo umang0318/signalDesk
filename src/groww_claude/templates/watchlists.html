@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block title %}Watchlists · Groww Trader{% endblock %}
+{% block body %}
+<header><h1>Watchlists</h1>
+  <span class="muted">Stored in your local database. Symbols look like RELIANCE (NSE) or BSE_TCS.</span></header>
+<main>
+  <section class="wide">
+    <h2>New watchlist</h2>
+    <form id="create" class="row">
+      <label class="field">Name<input name="name" required maxlength="80" placeholder="e.g. Banks"></label>
+      <label class="field" style="flex:1;min-width:240px">Symbols (comma separated, optional)
+        <input name="symbols" placeholder="HDFCBANK, ICICIBANK, SBIN"></label>
+      <button class="primary">Create</button>
+    </form>
+    <p id="create-err" class="err"></p>
+  </section>
+  <section class="wide">
+    <h2>Import</h2>
+    <p class="muted" style="margin:0 0 10px">Groww's Trade API doesn't share the watchlists from the Groww app, so they can't be
+      fetched directly. You can build lists from your account or a CSV instead.</p>
+    <div class="row">
+      <button type="button" data-import="holdings">From my Groww holdings</button>
+      <button type="button" data-import="positions">From today's positions</button>
+      <span class="muted" style="align-self:center">or</span>
+      <label class="field">CSV file (a "symbol" column, or symbols in the first column)
+        <input type="file" id="csv" accept=".csv,.txt"></label>
+    </div>
+    <p id="import-msg" class="muted" style="margin:8px 0 0"></p>
+  </section>
+  <div id="lists" style="display:contents"></div>
+</main>
+{% endblock %}
+{% block scripts %}
+<script>
+async function render() {
+  const {data, error} = await api("/api/watchlists");
+  const root = $("#lists");
+  if (error) { root.innerHTML = `<section class="wide err">${esc(error)}</section>`; return; }
+  root.innerHTML = data.map(w => `
+    <section data-id="${w.id}">
+      <h2>${esc(w.name)} <button data-del-list="${w.id}" title="Delete watchlist">Delete</button></h2>
+      <form class="row add" style="margin-bottom:10px"><input name="symbol" placeholder="Add symbol(s)" style="flex:1">
+        <button class="primary">Add</button></form>
+      <p class="err" style="margin:0"></p>
+      ${w.symbols.length ? `<table><thead><tr><th>Symbol</th><th></th></tr></thead><tbody>${w.symbols.map(s => `<tr><td>${esc(s)}</td>
+        <td><button data-del-sym="${esc(s)}">Remove</button></td></tr>`).join("")}</tbody></table>`
+        : '<p class="muted">Empty.</p>'}
+    </section>`).join("");
+}
+$("#create").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const r = await api("/api/watchlists", {json: {name: f.get("name"), symbols: f.get("symbols")}});
+  $("#create-err").textContent = r.error || "";
+  if (!r.error) { e.target.reset(); render(); }
+});
+$("#lists").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const sec = e.target.closest("section");
+  const r = await api(`/api/watchlists/${sec.dataset.id}/symbols`, {json: {symbol: new FormData(e.target).get("symbol")}});
+  if (r.error) { $(".err", sec).textContent = r.error; return; }
+  render();
+});
+$("#lists").addEventListener("click", async (e) => {
+  const sec = e.target.closest("section");
+  if (e.target.dataset.delSym) {
+    await api(`/api/watchlists/${sec.dataset.id}/symbols/${encodeURIComponent(e.target.dataset.delSym)}`, {method: "DELETE"});
+    render();
+  } else if (e.target.dataset.delList && confirm("Delete this watchlist?")) {
+    await api(`/api/watchlists/${e.target.dataset.delList}`, {method: "DELETE"});
+    render();
+  }
+});
+function importMsg(text, isErr) { const el = $("#import-msg"); el.textContent = text; el.className = isErr ? "err" : "muted"; }
+document.querySelectorAll("[data-import]").forEach(b => b.addEventListener("click", async () => {
+  importMsg("Fetching from Groww…");
+  const r = await api("/api/watchlists/import-account", {json: {what: b.dataset.import}});
+  if (r.error) return importMsg(r.error, true);
+  importMsg(`Created "${r.data.name}" with ${r.data.symbols.length} symbols.`); render();
+}));
+function parseCsv(text) {
+  const rows = text.split(/\r?\n/).map(l => l.split(",").map(c => c.trim().replace(/^"|"$/g, ""))).filter(r => r[0]);
+  if (!rows.length) return [];
+  const head = rows[0].map(h => h.toLowerCase());
+  const col = ["symbol", "trading_symbol", "ticker", "nse symbol", "nse_symbol"].map(h => head.indexOf(h)).find(i => i >= 0);
+  return col === undefined ? rows.map(r => r[0]) : rows.slice(1).map(r => r[col]).filter(Boolean);
+}
+$("#csv").addEventListener("change", async (e) => {
+  const file = e.target.files[0]; if (!file) return;
+  const symbols = parseCsv(await file.text());
+  const name = file.name.replace(/\.[^.]+$/, "").slice(0, 80) || "Imported";
+  const r = await api("/api/watchlists", {json: {name, symbols}});
+  e.target.value = "";
+  if (r.error) return importMsg(r.error, true);
+  importMsg(`Created "${r.data.name}" with ${r.data.symbols.length} symbols.`); render();
+});
+render();
+</script>
+{% endblock %}

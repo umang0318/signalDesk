@@ -1,0 +1,9 @@
+{# Renders a strategy's tunable params as form fields. Needs `strategy` (a Strategy class). #}
+{% for p in strategy.params %}
+<label class="field" title="{{ p.help }}">{{ p.label }}
+  <input name="{{ p.name }}" value="{{ p.default }}"
+    {% if p.kind == 'time' %}type="time"{% elif p.kind in ('int', 'float') %}type="number" step="{{ '1' if p.kind == 'int' else 'any' }}"{% else %}type="text"{% endif %}
+    {% if p.min is not none %}min="{{ p.min }}"{% endif %} {% if p.max is not none %}max="{{ p.max }}"{% endif %}
+    style="width:{{ '170px' if p.kind == 'float' else '130px' }}">
+</label>
+{% endfor %}

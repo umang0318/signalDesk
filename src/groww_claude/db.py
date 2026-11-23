@@ -1,0 +1,161 @@
+"""Database models and session handling (Postgres by default, any SQLAlchemy URL works)."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from pathlib import Path
+
+from sqlalchemy import (
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    create_engine,
+    event,
+)
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Candle(Base):
+    """One OHLCV bar. `ts` is the bar's start time in IST (naive). `source` keeps
+    sample data apart from real Groww data."""
+
+    __tablename__ = "candles"
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(40), primary_key=True)
+    interval: Mapped[str] = mapped_column(String(16), primary_key=True)
+    ts: Mapped[datetime] = mapped_column(DateTime, primary_key=True)
+    open: Mapped[float] = mapped_column(Float)
+    high: Mapped[float] = mapped_column(Float)
+    low: Mapped[float] = mapped_column(Float)
+    close: Mapped[float] = mapped_column(Float)
+    volume: Mapped[float] = mapped_column(Float, default=0)
+
+
+class FetchLog(Base):
+    """Days already downloaded per symbol, so holidays and complete days aren't re-fetched."""
+
+    __tablename__ = "fetch_log"
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(40), primary_key=True)
+    interval: Mapped[str] = mapped_column(String(16), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    complete: Mapped[bool] = mapped_column(default=False)
+
+
+class Watchlist(Base):
+    __tablename__ = "watchlists"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80), unique=True)
+    items: Mapped[list[WatchlistItem]] = relationship(
+        back_populates="watchlist", cascade="all, delete-orphan", order_by="WatchlistItem.id"
+    )
+
+    @property
+    def symbols(self) -> list[str]:
+        return [i.symbol for i in self.items]
+
+
+class WatchlistItem(Base):
+    __tablename__ = "watchlist_items"
+    __table_args__ = (UniqueConstraint("watchlist_id", "symbol"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    watchlist_id: Mapped[int] = mapped_column(ForeignKey("watchlists.id", ondelete="CASCADE"))
+    symbol: Mapped[str] = mapped_column(String(40))
+    watchlist: Mapped[Watchlist] = relationship(back_populates="items")
+
+
+class JournalTrade(Base):
+    """A trade the user actually took, entered by hand."""
+
+    __tablename__ = "journal_trades"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    trade_date: Mapped[date] = mapped_column(Date)
+    symbol: Mapped[str] = mapped_column(String(40))
+    side: Mapped[str] = mapped_column(String(4))  # BUY / SELL (the opening side)
+    quantity: Mapped[int] = mapped_column(Integer)
+    entry_price: Mapped[float] = mapped_column(Float)
+    exit_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    entry_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    exit_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    strategy: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    @property
+    def pnl(self) -> float | None:
+        if self.exit_price is None:
+            return None
+        sign = 1 if self.side == "BUY" else -1
+        return round(sign * (self.exit_price - self.entry_price) * self.quantity, 2)
+
+
+class JournalLeg(Base):
+    """One executed buy or sell, entered by hand. Sells are matched to earlier buys
+    (FIFO) to work out open positions and realised P&L."""
+
+    __tablename__ = "journal_legs"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    trade_date: Mapped[date] = mapped_column(Date)
+    trade_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    symbol: Mapped[str] = mapped_column(String(40))
+    side: Mapped[str] = mapped_column(String(4))  # BUY / SELL
+    quantity: Mapped[int] = mapped_column(Integer)
+    price: Mapped[float] = mapped_column(Float)
+    product: Mapped[str] = mapped_column(String(10), default="INTRADAY")  # INTRADAY/MTF/DELIVERY
+    strategy: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class TradeDecision(Base):
+    """Whether the user took the trade for a ticker's strategy signal (Taken / Not taken).
+    One row per strategy + ticker + day + signal time; separate from the journal."""
+
+    __tablename__ = "trade_decisions"
+    __table_args__ = (UniqueConstraint("strategy", "symbol", "trade_date", "signal_time"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    strategy: Mapped[str] = mapped_column(String(60))
+    symbol: Mapped[str] = mapped_column(String(40))
+    trade_date: Mapped[date] = mapped_column(Date)
+    signal_time: Mapped[str] = mapped_column(String(5), default="")  # "" = no signal yet
+    signal: Mapped[str | None] = mapped_column(String(5), nullable=True)  # BUY/SELL/SHORT
+    price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    taken: Mapped[bool] = mapped_column()
+    decided_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+def make_engine(url: str) -> Engine:
+    if url.startswith("sqlite:///"):
+        db_file = url.removeprefix("sqlite:///")
+        if db_file and db_file != ":memory:":
+            Path(db_file).parent.mkdir(parents=True, exist_ok=True)
+        engine = create_engine(url, future=True, connect_args={"check_same_thread": False})
+
+        @event.listens_for(engine, "connect")
+        def _sqlite_fk(dbapi_conn, _):  # enforce ON DELETE CASCADE
+            dbapi_conn.execute("PRAGMA foreign_keys=ON")
+
+        return engine
+    return create_engine(url, pool_pre_ping=True, future=True)
+
+
+def describe(url: str) -> str:
+    """Human label for the sidebar, without credentials."""
+    if url.startswith("sqlite"):
+        return f"SQLite ({Path(url.removeprefix('sqlite:///')).name})"
+    if url.startswith("postgresql"):
+        return f"Postgres ({url.rsplit('/', 1)[-1]})"
+    return url.split(":", 1)[0]
+
+
+def init_db(engine: Engine) -> sessionmaker:
+    Base.metadata.create_all(engine)
+    return sessionmaker(bind=engine, expire_on_commit=False)

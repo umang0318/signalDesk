@@ -1,0 +1,212 @@
+{% extends "base.html" %}
+{% import "_controls.html" as ui with context %}
+{% block title %}{{ strategy.name }} · Groww Trader{% endblock %}
+{% block head %}
+<style>
+  .tiles { display:grid; gap:10px; grid-template-columns:repeat(auto-fill, minmax(180px, 1fr)); }
+  .tile { border-radius:10px; padding:12px; border:1px solid var(--line); cursor:pointer; text-align:left;
+          background:var(--card); color:var(--text); font:inherit; }
+  .tile.BUY { background:var(--good-bg); border-color:var(--good); }
+  .tile.SELL, .tile.SHORT { background:var(--bad-bg); border-color:var(--bad); }
+  .tile.SHORT { border-style:dashed; }
+  .tile .sym { font-weight:600; font-size:15px; display:flex; justify-content:space-between; }
+  .tile .side { font-size:12px; font-weight:600; }
+  .tile.BUY .side { color:var(--good); } .tile.SELL .side, .tile.SHORT .side { color:var(--bad); }
+  .tile .meta { font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+  .tile.selected { outline:2px solid var(--accent); }
+  .tile .decide { display:flex; gap:6px; margin-top:8px; }
+  .tile .decide button { font-size:12px; padding:2px 8px; background:var(--card); }
+  .tile .decide button.on.yes { background:var(--good); border-color:var(--good); color:#fff; }
+  .tile .decide button.on.no { background:var(--muted); border-color:var(--muted); color:#fff; }
+  #toast { position:fixed; right:16px; bottom:16px; display:flex; flex-direction:column; gap:8px; z-index:10; }
+  #toast div { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--accent);
+               border-radius:8px; padding:10px 14px; box-shadow:0 4px 16px rgba(0,0,0,.12); }
+</style>
+{% endblock %}
+{% block body %}
+<header>
+  <div><h1>{{ strategy.name }}</h1><div class="muted" style="max-width:760px">{{ strategy.description }}</div></div>
+  <div class="row" style="align-items:center">
+    <span class="pill" id="market"></span>
+    <span class="muted" id="checked"></span>
+  </div>
+</header>
+<main>
+  <section class="wide">
+    <form id="controls" class="row">
+      <label class="field">Watchlist<select name="watchlist" id="watchlist"></select></label>
+      {{ ui.source_select() }}
+      {% include "_params.html" %}
+      {{ ui.toggle("show_shorts", "Short sells", "Show short-sell calls",
+           help="A sell signal with no buy open that day is a short-sell call. Shown for information only; it is never a trade.") }}
+      <button class="primary" id="scan">Scan now</button>
+      <label class="field" title="How often to rescan while the market is open. Minimum 1 minute; tick Never to turn auto-refresh off.">Auto-refresh (minutes)
+        <span style="display:flex;align-items:center;gap:8px;height:32px;color:var(--text)">
+          <input type="number" id="refresh-min" min="1" step="1" value="5" style="width:70px">
+          <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="refresh-never" style="width:auto"> Never</label>
+        </span></label>
+      <button type="button" id="notify" title="Get a desktop notification for new alerts">Enable notifications</button>
+    </form>
+    <p class="muted" style="margin:8px 0 0;font-size:12px">Alerts only. SELL means exit a long bought earlier that day; short-sell calls are hidden unless ticked. Auto-refresh runs only while the market is open (09:15–15:30 IST, weekdays), a few seconds after each interval boundary. <span id="next-refresh"></span></p>
+  </section>
+  <section class="wide">
+    <h2>Tickers <span class="muted" style="font-weight:400" id="asof"></span></h2>
+    <div id="tiles" class="tiles muted">Pick a watchlist and scan.</div>
+    <div id="errors" class="err" style="margin-top:8px"></div>
+  </section>
+  <section class="wide" id="chart-card" hidden>
+    <h2><span id="chart-title"></span></h2>
+    <div id="chart"></div>
+  </section>
+  <section class="wide">
+    <h2>Alerts on the latest session</h2>
+    <div id="alerts" class="muted">No alerts yet.</div>
+  </section>
+</main>
+<div id="toast"></div>
+{% endblock %}
+{% block scripts %}
+{% include "_chart.html" %}
+<script>
+const SLUG = {{ strategy.slug | tojson }};
+const form = $("#controls");
+let seen = new Set(), firstScan = true, selected = null, timer = null;
+
+function params() { return new URLSearchParams(new FormData(form)); }
+
+function toast(text) {
+  const d = document.createElement("div"); d.textContent = text; $("#toast").append(d);
+  setTimeout(() => d.remove(), 12000);
+  if (window.Notification && Notification.permission === "granted") new Notification("Strategy alert", {body: text});
+}
+
+async function runScan() {
+  $("#scan").disabled = true;
+  const {data, error} = await api(`/api/strategies/${SLUG}/scan?${params()}`);
+  $("#scan").disabled = false;
+  if (error) { $("#tiles").className = "err"; $("#tiles").textContent = error; return; }
+  $("#market").textContent = data.market_open ? "Market open" : "Market closed";
+  $("#market").className = "pill" + (data.market_open ? "" : " warn");
+  $("#checked").textContent = `Checked ${data.checked_at.slice(11, 16)} IST` + (data.source === "sample" ? " · sample data" : "")
+    + ` · ${data.data_stats.requests} API request(s)`;
+  const nHidden = (data.hidden_short || []).length;
+  $("#asof").textContent = (data.as_of ? `latest session ${data.as_of}` : "")
+    + (nHidden ? ` · ${nHidden} ticker(s) on the short-sell side hidden` : "");
+  const tiles = $("#tiles"); tiles.className = "tiles"; lastTiles = data.tiles;
+  tiles.innerHTML = data.tiles.map(t => {
+    const ind = Object.entries(t.indicators).map(([k, v]) => `${esc(k.toUpperCase())} ${esc(fmt(v))}`).join(" · ");
+    const k = t.decision_key || {}, what = k.signal ? `${k.signal} @ ${k.signal_time}` : "today";
+    return `<div role="button" tabindex="0" class="tile ${t.side} ${t.symbol === selected ? "selected" : ""}" data-sym="${esc(t.symbol)}">
+      <div class="sym">${esc(t.symbol.replace(/^NSE_/, ""))}<span class="side">${t.side === "SELL" ? "SELL (exit)" : t.side}</span></div>
+      <div class="meta">₹${esc(fmt(t.close))} · ${ind}</div>
+      <div class="meta">Qty for capital: <b>${t.quantity}</b></div>
+      <div class="meta">Last bar ${esc(t.bar_time.slice(11))}${t.last_signal ? ` · ${t.last_signal.signal} @ ${t.last_signal.time.slice(11)}` : ""}</div>
+      <div class="decide" title="Record whether you took the trade for ${esc(what)}">
+        <button type="button" data-taken="1" class="${t.taken === true ? "on yes" : ""}">${t.taken === true ? "✓ " : ""}Taken</button>
+        <button type="button" data-taken="0" class="${t.taken === false ? "on no" : ""}">${t.taken === false ? "✗ " : ""}Not taken</button>
+      </div>
+    </div>`;}).join("") || (nHidden ? '<span class="muted">All tickers are on the short-sell side. Tick "Show short-sell calls" to see them.</span>' : '<span class="muted">This watchlist is empty.</span>');
+  $("#errors").innerHTML = Object.entries(data.errors).map(([s, e]) => `${esc(s)}: ${esc(e)}`).join("<br>");
+  $("#alerts").className = "";
+  $("#alerts").innerHTML = data.alerts.length ? `<div class="table-wrap"><table><thead><tr><th>Time</th><th class="l">Ticker</th>
+    <th class="l">Signal</th><th>Price</th><th>Qty</th></tr></thead><tbody>${data.alerts.map(a => `<tr><td>${esc(a.time.slice(11))}</td>
+    <td class="l">${esc(a.symbol)}</td><td class="l ${a.signal === "BUY" ? "pos" : "neg"}">${a.signal === "SHORT" ? "SHORT (info only)" : a.signal === "SELL" ? "SELL (exit)" : a.signal}</td>
+    <td>${esc(fmt(a.price))}</td><td>${a.quantity}</td></tr>`).join("")}</tbody></table></div>`
+    : '<span class="muted">No alerts on the latest session.</span>';
+  for (const a of data.alerts) {
+    const key = `${a.symbol}|${a.time}|${a.signal}`;
+    if (!seen.has(key) && !firstScan) toast(`${a.signal} ${a.symbol} @ ₹${fmt(a.price)} (${a.time.slice(11)}), qty ${a.quantity}`);
+    seen.add(key);
+  }
+  firstScan = false;
+  if (selected) loadChart(selected);
+}
+
+async function loadChart(sym) {
+  selected = sym;
+  document.querySelectorAll(".tile").forEach(t => t.classList.toggle("selected", t.dataset.sym === sym));
+  $("#chart-card").hidden = false;
+  $("#chart-title").textContent = `${sym} · 5-minute candles`;
+  const p = params(); p.set("symbol", sym);
+  const {data, error} = await api(`/api/strategies/${SLUG}/chart?${p}`);
+  if (error) { $("#chart").textContent = error; return; }
+  renderPriceChart($("#chart"), data);
+}
+
+const REFRESH_KEY = `refresh:${SLUG}`;
+function refreshMinutes() {
+  if ($("#refresh-never").checked) return null;
+  const v = Math.floor(Number($("#refresh-min").value));
+  return Number.isFinite(v) && v >= 1 ? v : 1;
+}
+function marketOpenAt(t) {
+  const ist = new Date(t + 330 * 60000), mins = ist.getUTCHours() * 60 + ist.getUTCMinutes(), d = ist.getUTCDay();
+  return d >= 1 && d <= 5 && mins >= 555 && mins <= 935;  // 09:15–15:35 IST (last candle closes 15:30)
+}
+function schedule() {
+  // Fire a few seconds after each interval boundary (e.g. every 5-minute candle close),
+  // but only scan while the market is open.
+  clearTimeout(timer);
+  const mins = refreshMinutes();
+  $("#refresh-min").disabled = mins === null;
+  if (mins === null) { $("#next-refresh").textContent = "Auto-refresh is off."; return; }
+  const ms = mins * 60 * 1000, now = Date.now();
+  const at = now - (now % ms) + ms + 8000;
+  $("#next-refresh").textContent = marketOpenAt(at)
+    ? `Next refresh ${new Date(at).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"})}.`
+    : `Every ${mins} min while the market is open.`;
+  timer = setTimeout(async () => {
+    if (marketOpenAt(Date.now())) await runScan();
+    schedule();
+  }, at - now);
+}
+function saveRefresh() {
+  const mins = refreshMinutes();
+  if (mins !== null) $("#refresh-min").value = mins;  // clamp to the 1-minute minimum
+  try { localStorage.setItem(REFRESH_KEY, mins === null ? "never" : String(mins)); } catch {}
+  schedule();
+}
+try {
+  const saved = localStorage.getItem(REFRESH_KEY);
+  if (saved === "never") $("#refresh-never").checked = true;
+  else if (saved && Number(saved) >= 1) $("#refresh-min").value = saved;
+} catch {}
+$("#refresh-min").addEventListener("change", saveRefresh);
+$("#refresh-never").addEventListener("change", saveRefresh);
+
+form.addEventListener("submit", (e) => { e.preventDefault(); seen = new Set(); firstScan = true; runScan(); });
+form.addEventListener("change", (e) => {
+  if (e.target.name === "show_shorts") {
+    try { localStorage.setItem("show_shorts", e.target.checked ? "1" : ""); } catch {}
+    runScan();
+  } if (e.target.name === "watchlist") { localStorage.setItem("watchlist", e.target.value); selected = null; $("#chart-card").hidden = true; } });
+let lastTiles = [];
+$("#tiles").addEventListener("click", async (e) => {
+  const t = e.target.closest(".tile"); if (!t) return;
+  const b = e.target.closest("button[data-taken]");
+  if (!b) { loadChart(t.dataset.sym); return; }
+  const tile = lastTiles.find(x => x.symbol === t.dataset.sym);
+  const want = b.dataset.taken === "1";
+  // Clicking the active choice again clears it.
+  const taken = tile.taken === want ? null : want;
+  b.disabled = true;
+  const r = await api("/api/decisions", {json: {strategy: SLUG, symbol: tile.symbol, taken, ...tile.decision_key}});
+  b.disabled = false;
+  if (r.error) { alert(r.error); return; }
+  tile.taken = taken;
+  const box = b.parentElement;
+  box.querySelector('[data-taken="1"]').className = taken === true ? "on yes" : "";
+  box.querySelector('[data-taken="1"]').textContent = (taken === true ? "✓ " : "") + "Taken";
+  box.querySelector('[data-taken="0"]').className = taken === false ? "on no" : "";
+  box.querySelector('[data-taken="0"]').textContent = (taken === false ? "✗ " : "") + "Not taken";
+});
+$("#tiles").addEventListener("keydown", (e) => { const t = e.target.closest(".tile"); if (t && e.target === t && e.key === "Enter") loadChart(t.dataset.sym); });
+$("#notify").addEventListener("click", async () => {
+  if (!window.Notification) return alert("This browser doesn't support notifications.");
+  const p = await Notification.requestPermission();
+  $("#notify").textContent = p === "granted" ? "Notifications on" : "Notifications blocked";
+});
+try { $("#show_shorts").checked = localStorage.getItem("show_shorts") === "1"; } catch {}
+loadWatchlists($("#watchlist")).then(ws => { if (ws.length) runScan(); schedule(); });
+</script>
+{% endblock %}

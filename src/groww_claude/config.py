@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import os
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
+
+from .charges import ChargeRates
+from .logging_setup import LoggingSettings
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -66,3 +70,101 @@ def load_credentials() -> Credentials:
             "(API-key: ... / API-secret: ...) or set GROWW_API_KEY / GROWW_API_SECRET."
         )
     return Credentials(api_key=key, api_secret=secret)
+
+
+# --------------------------------------------------------------------- settings
+CONFIG_FILE = PROJECT_ROOT / "config.toml"
+# From groww.in/trade-api/docs (Rate Limits). "historical" isn't documented by Groww,
+# so it uses a conservative guess.
+DEFAULT_API_LIMITS = {
+    "auth": (5, 30),
+    "live_data": (10, 300),
+    "non_trading": (20, 500),
+    "historical": (3, 100),
+}
+DB_BACKENDS = ("postgres", "sqlite", "auto")
+
+
+@dataclass(frozen=True)
+class Settings:
+    db_backend: str = "auto"
+    postgres_url: str = "postgresql+psycopg://localhost/groww"
+    sqlite_path: Path = PROJECT_ROOT / "data" / "groww.db"
+    port: int = 5050
+    data_source: str = "groww"
+    rate_limit_per_second: float = 8.0
+    # Groww request type -> (per second, per minute)
+    api_limits: dict = field(default_factory=lambda: dict(DEFAULT_API_LIMITS))
+    max_retries: int = 4
+    retry_base_seconds: float = 1.0
+    cache_mode: str = "incremental"
+    logging: LoggingSettings = field(default_factory=LoggingSettings)
+    max_days_per_request: int = 30
+    charges: ChargeRates = field(default_factory=ChargeRates)
+
+    @property
+    def sqlite_url(self) -> str:
+        return f"sqlite:///{self.sqlite_path}"
+
+    def database_urls(self) -> list[str]:
+        """Databases to try, in order. DATABASE_URL (env) always wins."""
+        if env := os.getenv("DATABASE_URL"):
+            return [env]
+        if self.db_backend == "postgres":
+            return [self.postgres_url]
+        if self.db_backend == "sqlite":
+            return [self.sqlite_url]
+        return [self.postgres_url, self.sqlite_url]
+
+
+def load_settings(path: Path | None = None) -> Settings:
+    path = path or Path(os.getenv("GROWW_CONFIG", CONFIG_FILE))
+    raw: dict = {}
+    if path.exists():
+        with path.open("rb") as fh:
+            raw = tomllib.load(fh)
+    db = raw.get("database", {})
+    app = raw.get("app", {})
+    groww = raw.get("groww", {})
+    rate = float(os.getenv("GROWW_RATE_LIMIT") or groww.get("rate_limit_per_second", 8))
+    if rate <= 0:
+        raise ValueError("config.toml: groww.rate_limit_per_second must be greater than 0")
+    data = raw.get("data", {})
+    cache_mode = str(data.get("cache_mode", "incremental")).lower()
+    if cache_mode not in ("incremental", "refresh"):
+        raise ValueError('config.toml: data.cache_mode must be "incremental" or "refresh"')
+    max_days = int(data.get("max_days_per_request", 30))
+    if not 1 <= max_days <= 30:
+        raise ValueError("config.toml: data.max_days_per_request must be between 1 and 30")
+    limits = dict(DEFAULT_API_LIMITS)
+    for cat, val in (groww.get("limits") or {}).items():
+        try:
+            ps, pm = (float(val[0]), float(val[1])) if isinstance(val, list) else (float(val), None)
+        except (TypeError, ValueError, IndexError):
+            raise ValueError(
+                f"config.toml: groww.limits.{cat} must be [per_second, per_minute]"
+            ) from None
+        if ps <= 0 or (pm is not None and pm <= 0):
+            raise ValueError(f"config.toml: groww.limits.{cat} must be positive")
+        limits[cat] = (ps, pm)
+    backend = str(db.get("backend", "auto")).lower()
+    if backend not in DB_BACKENDS:
+        raise ValueError(f"config.toml: database.backend must be one of {DB_BACKENDS}")
+    sqlite_path = Path(db.get("sqlite_path", "data/groww.db")).expanduser()
+    if not sqlite_path.is_absolute():
+        sqlite_path = PROJECT_ROOT / sqlite_path
+    return Settings(
+        db_backend=backend,
+        postgres_url=db.get("postgres_url", Settings.postgres_url),
+        sqlite_path=sqlite_path,
+        port=int(os.getenv("FLASK_PORT") or app.get("port", 5050)),
+        data_source=os.getenv("DATA_SOURCE") or app.get("data_source", "groww"),
+        rate_limit_per_second=rate,
+        api_limits=limits,
+        max_retries=int(groww.get("max_retries", 4)),
+        retry_base_seconds=float(groww.get("retry_base_seconds", 1.0)),
+        cache_mode=cache_mode,
+        logging=LoggingSettings.from_dict(raw.get("logging", {}), PROJECT_ROOT),
+        max_days_per_request=max_days,
+        charges=ChargeRates.from_dict(raw.get("charges", {})),
+    )

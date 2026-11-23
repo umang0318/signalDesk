@@ -1,52 +1,9 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Groww Dashboard</title>
-<style>
-  :root { --bg:#f6f7f9; --card:#fff; --text:#1d2433; --muted:#6b7385; --line:#e4e7ee;
-          --accent:#00b386; --bad:#d64545; --good:#0f9d6b; }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg:#0f1218; --card:#181c25; --text:#e6e9f0; --muted:#9097a8; --line:#2a3040; }
-  }
-  * { box-sizing: border-box; }
-  body { margin:0; font:14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-         background:var(--bg); color:var(--text); }
-  header { display:flex; align-items:center; justify-content:space-between; gap:12px;
-           padding:16px 24px; border-bottom:1px solid var(--line); background:var(--card); }
-  header h1 { font-size:18px; margin:0; }
-  .badge { font-size:12px; color:var(--muted); border:1px solid var(--line);
-           border-radius:999px; padding:2px 10px; }
-  main { max-width:1200px; margin:0 auto; padding:20px 16px;
-         display:grid; gap:16px; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); }
-  section { background:var(--card); border:1px solid var(--line); border-radius:12px;
-            padding:16px; min-width:0; }
-  section.wide { grid-column:1 / -1; }
-  h2 { font-size:15px; margin:0 0 12px; display:flex; justify-content:space-between; }
-  dl { display:grid; grid-template-columns:auto 1fr; gap:6px 16px; margin:0; }
-  dt { color:var(--muted); } dd { margin:0; text-align:right; font-variant-numeric:tabular-nums; }
-  .table-wrap { overflow-x:auto; }
-  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
-  th, td { padding:6px 8px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
-  th:first-child, td:first-child { text-align:left; }
-  th { color:var(--muted); font-weight:500; font-size:12px; }
-  .muted { color:var(--muted); } .err { color:var(--bad); white-space:pre-wrap; }
-  .sub { font-size:12px; color:var(--muted); margin:12px 0 4px; text-transform:uppercase; letter-spacing:.04em; }
-  button { font:inherit; border:1px solid var(--line); background:var(--card); color:var(--text);
-           border-radius:8px; padding:4px 10px; cursor:pointer; }
-  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
-  form { display:flex; gap:8px; margin-bottom:12px; }
-  input { flex:1; font:inherit; padding:5px 10px; border-radius:8px; border:1px solid var(--line);
-          background:var(--bg); color:var(--text); }
-  .pos { color:var(--good); } .neg { color:var(--bad); }
-</style>
-</head>
-<body>
+{% extends "base.html" %}
+{% block title %}Dashboard · Groww Trader{% endblock %}
+{% block body %}
 <header>
-  <h1>Groww Dashboard</h1>
-  <div style="display:flex;gap:8px;align-items:center">
-    <span class="badge">Read-only</span>
+  <h1>Dashboard</h1>
+  <div class="row" style="align-items:center">
     <span class="muted" id="updated"></span>
     <button id="refresh">Refresh</button>
   </div>
@@ -54,56 +11,36 @@
 <main>
   <section id="profile"><h2>Profile</h2><div class="body muted">Loading…</div></section>
   <section id="funds"><h2>Funds &amp; margins</h2><div class="body muted">Loading…</div></section>
-  <section id="watchlist">
-    <h2>Watchlist <span class="muted" style="font-weight:400;font-size:12px">stored locally</span></h2>
-    <form id="wl-form"><input id="wl-input" placeholder="e.g. RELIANCE or BSE_TCS" autocomplete="off">
-      <button class="primary">Add</button></form>
-    <div class="body muted">Loading…</div>
-  </section>
+  <section id="watchlists"><h2>Watchlists <a href="/watchlists" class="muted" style="font-weight:400;font-size:13px">Manage</a></h2>
+    <div class="body muted">Loading…</div></section>
   <section id="holdings" class="wide"><h2>Holdings</h2><div class="body muted">Loading…</div></section>
   <section id="positions" class="wide"><h2>Positions</h2><div class="body muted">Loading…</div></section>
 </main>
+{% endblock %}
+{% block scripts %}
 <script>
-const $ = (sel) => document.querySelector(sel);
-const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const label = (k) => k.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
-const inr = new Intl.NumberFormat("en-IN", {maximumFractionDigits: 2, minimumFractionDigits: 2});
-const fmt = (v) => typeof v === "number" ? inr.format(v) : typeof v === "boolean" ? (v ? "Yes" : "No")
-                  : Array.isArray(v) ? v.join(", ") : (v ?? "—");
-
-async function get(url) {
-  const r = await fetch(url);
-  const body = await r.json().catch(() => ({error: `HTTP ${r.status}`}));
-  return body;
-}
 function body(id) { return $(`#${id} .body`); }
 function showErr(id, msg) { body(id).className = "body err"; body(id).textContent = msg; }
-
 function dl(obj) {
   return "<dl>" + Object.entries(obj).filter(([, v]) => typeof v !== "object" || Array.isArray(v))
     .map(([k, v]) => `<dt>${esc(label(k))}</dt><dd>${esc(fmt(v))}</dd>`).join("") + "</dl>";
 }
-
 function table(rows, preferred) {
   if (!rows.length) return '<p class="muted">Nothing here.</p>';
   const keys = Object.keys(rows[0]);
   const cols = preferred.filter(c => keys.includes(c));
   const use = cols.length ? cols : keys;
   return `<div class="table-wrap"><table><thead><tr>${use.map(c => `<th>${esc(label(c))}</th>`).join("")}</tr></thead><tbody>`
-    + rows.map(r => `<tr>${use.map(c => {
-        const v = r[c]; const cls = c.includes("pnl") && typeof v === "number" ? (v >= 0 ? "pos" : "neg") : "";
-        return `<td class="${cls}">${esc(fmt(v))}</td>`; }).join("")}</tr>`).join("")
+    + rows.map(r => `<tr>${use.map(c => `<td class="${c.includes("pnl") ? pnlCls(r[c]) : ""}">${esc(fmt(r[c]))}</td>`).join("")}</tr>`).join("")
     + "</tbody></table></div>";
 }
-
 async function loadProfile() {
-  const {data, error} = await get("/api/profile");
+  const {data, error} = await api("/api/profile");
   if (error) return showErr("profile", error);
   body("profile").className = "body"; body("profile").innerHTML = dl(data);
 }
-
 async function loadFunds() {
-  const {data, error} = await get("/api/funds");
+  const {data, error} = await api("/api/funds");
   if (error) return showErr("funds", error);
   const parts = [dl(data)];
   for (const [k, v] of Object.entries(data)) {
@@ -111,53 +48,33 @@ async function loadFunds() {
   }
   body("funds").className = "body"; body("funds").innerHTML = parts.join("");
 }
-
 async function loadHoldings() {
-  const {data, error} = await get("/api/holdings");
+  const {data, error} = await api("/api/holdings");
   if (error) return showErr("holdings", error);
   body("holdings").className = "body";
   body("holdings").innerHTML = table(data.holdings || [], ["trading_symbol", "isin", "quantity", "average_price",
     "demat_free_quantity", "t1_quantity", "pledge_quantity", "demat_locked_quantity", "groww_locked_quantity"]);
 }
-
 async function loadPositions() {
-  const {data, error} = await get("/api/positions");
+  const {data, error} = await api("/api/positions");
   if (error) return showErr("positions", error);
   body("positions").className = "body";
   body("positions").innerHTML = table(data.positions || [], ["trading_symbol", "exchange", "segment", "product",
     "quantity", "net_price", "credit_quantity", "credit_price", "debit_quantity", "debit_price", "realised_pnl"]);
 }
-
-async function loadWatchlist() {
-  const {data, error} = await get("/api/watchlist");
-  const el = body("watchlist"); el.className = "body";
-  if (!data || !data.length) { el.innerHTML = '<p class="muted">Add a symbol to start your watchlist.</p>'; return; }
-  el.innerHTML = `<table><thead><tr><th>Symbol</th><th>LTP</th><th></th></tr></thead><tbody>`
-    + data.map(r => `<tr><td>${esc(r.symbol)}</td><td>${r.ltp == null ? '<span class="muted">—</span>' : esc(fmt(r.ltp))}</td>
-       <td><button data-del="${esc(r.symbol)}">Remove</button></td></tr>`).join("") + "</tbody></table>"
-    + (error ? `<p class="muted" style="font-size:12px">Live prices unavailable: ${esc(error)}</p>` : "");
+async function loadWatchlistSummary() {
+  const {data, error} = await api("/api/watchlists");
+  if (error) return showErr("watchlists", error);
+  body("watchlists").className = "body";
+  body("watchlists").innerHTML = data.length ? "<dl>" + data.map(w =>
+    `<dt>${esc(w.name)}</dt><dd class="muted">${esc(w.symbols.map(s => s.replace(/^NSE_/, "")).join(", ") || "empty")}</dd>`).join("") + "</dl>"
+    : '<p class="muted">No watchlists yet.</p>';
 }
-
-$("#wl-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const symbol = $("#wl-input").value.trim(); if (!symbol) return;
-  const r = await fetch("/api/watchlist", {method: "POST", headers: {"Content-Type": "application/json"},
-                                          body: JSON.stringify({symbol})});
-  const b = await r.json();
-  if (b.error) return alert(b.error);
-  $("#wl-input").value = ""; loadWatchlist();
-});
-$("#watchlist").addEventListener("click", async (e) => {
-  const sym = e.target.dataset?.del; if (!sym) return;
-  await fetch(`/api/watchlist/${encodeURIComponent(sym)}`, {method: "DELETE"}); loadWatchlist();
-});
-
 async function loadAll() {
-  await Promise.all([loadProfile(), loadFunds(), loadHoldings(), loadPositions(), loadWatchlist()]);
+  await Promise.all([loadProfile(), loadFunds(), loadHoldings(), loadPositions(), loadWatchlistSummary()]);
   $("#updated").textContent = "Updated " + new Date().toLocaleTimeString();
 }
 $("#refresh").addEventListener("click", loadAll);
 loadAll();
 </script>
-</body>
-</html>
+{% endblock %}

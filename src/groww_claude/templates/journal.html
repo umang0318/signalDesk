@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block title %}Trade journal · Groww Trader{% endblock %}
+{% block head %}
+<style>
+  .stats { display:grid; gap:10px; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); }
+  .stat { border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .stat .k { font-size:12px; color:var(--muted); } .stat .v { font-size:18px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .tag { font-size:11px; border-radius:6px; padding:1px 6px; border:1px solid var(--line); color:var(--muted); }
+  .tag.MTF { color:#7a4cc2; border-color:#b9a0e6; }
+  .tag.DELIVERY { color:#2b6cb0; border-color:#90b4e0; }
+  td .row { gap:4px; flex-wrap:nowrap; justify-content:flex-end; }
+  td button { padding:2px 8px; font-size:12px; }
+  form.editing { outline:2px solid var(--accent); outline-offset:6px; border-radius:8px; }
+</style>
+{% endblock %}
+{% block body %}
+<header><h1>Trade journal</h1><span class="muted">Record each buy and sell on its own. Sells are matched to your earliest open buys (first in, first out). Stored only in your local database.</span></header>
+<main>
+  <section class="wide">
+    <h2><span id="form-title">Add a buy or sell</span></h2>
+    <form id="leg" class="row">
+      <label class="field">Date<input type="date" name="trade_date" value="{{ today }}" required></label>
+      <label class="field">Time<input type="time" name="trade_time"></label>
+      <label class="field">Ticker<input name="symbol" required placeholder="RELIANCE" style="width:130px"></label>
+      <label class="field">Side<select name="side"><option>BUY</option><option>SELL</option></select></label>
+      <label class="field">Qty<input type="number" name="quantity" min="1" step="1" required style="width:90px"></label>
+      <label class="field">Price ₹<input type="number" name="price" min="0" step="0.05" required style="width:110px"></label>
+      <label class="field">Product<select name="product">
+        <option value="INTRADAY">Intraday</option><option value="MTF">MTF</option><option value="DELIVERY">Delivery</option></select></label>
+      <label class="field">Strategy<select name="strategy"><option value="">—</option>
+        {% for s in nav_strategies %}<option value="{{ s.slug }}">{{ s.name }}</option>{% endfor %}
+        <option value="discretionary">Discretionary</option></select></label>
+      <label class="field" style="flex:1;min-width:180px">Notes<input name="notes" maxlength="2000"></label>
+      <button class="primary" id="save">Save</button>
+      <button type="button" id="cancel" hidden>Cancel edit</button>
+    </form>
+    <p id="err" class="err"></p>
+  </section>
+
+  <section class="wide"><h2>Summary</h2><div id="summary" class="muted">Loading…</div></section>
+  <section class="wide"><h2>Open positions <span class="muted" style="font-weight:400">intraday buys converted to MTF stay open until you record the sell</span></h2>
+    <div id="open" class="muted">Loading…</div></section>
+  <section class="wide"><h2>Closed trades <span class="muted" style="font-weight:400">each sell matched to the buy it closed</span></h2>
+    <div id="closed" class="muted">Loading…</div></section>
+  <section class="wide"><h2>All entries</h2><div id="legs" class="muted">Loading…</div></section>
+</main>
+{% endblock %}
+{% block scripts %}
+<script>
+const form = $("#leg");
+let editing = null, state = null;
+const tag = (p) => `<span class="tag ${esc(p)}">${p === "INTRADAY" ? "Intraday" : esc(p)}</span>`;
+const when = (d, t) => `${esc(d)}${t ? ` <span class="muted">${esc(t)}</span>` : ""}`;
+function stat(k, v, cls="") { return `<div class="stat"><div class="k">${esc(k)}</div><div class="v ${cls}">${esc(v)}</div></div>`; }
+
+function fill(values) {
+  for (const [k, v] of Object.entries(values)) if (form.elements[k]) form.elements[k].value = v ?? "";
+}
+function startEdit(leg) {
+  editing = leg.id; fill(leg);
+  $("#form-title").textContent = `Edit entry #${leg.id} (${leg.side} ${leg.symbol})`;
+  $("#save").textContent = "Update"; $("#cancel").hidden = false; form.classList.add("editing");
+  form.scrollIntoView({behavior: "smooth", block: "center"});
+}
+function stopEdit() {
+  editing = null; const d = form.trade_date.value; form.reset(); form.trade_date.value = d;
+  $("#form-title").textContent = "Add a buy or sell";
+  $("#save").textContent = "Save"; $("#cancel").hidden = true; form.classList.remove("editing");
+}
+
+function render(d) {
+  state = d; const s = d.summary;
+  $("#summary").className = "";
+  const prod = Object.entries(s.by_product).map(([p, v]) => stat(`Realised · ${p === "INTRADAY" ? "Intraday" : p} (₹)`, fmt(v), pnlCls(v))).join("");
+  $("#summary").innerHTML = `<div class="stats">${stat("Realised P&L (₹)", fmt(s.realised_pnl), pnlCls(s.realised_pnl))}
+    ${stat("Closed trades", s.closed_trades)}${stat("Winners", s.closed_trades ? `${s.wins} (${Math.round(100 * s.wins / s.closed_trades)}%)` : "—")}
+    ${stat("Open positions", s.open_positions)}${prod}</div>`;
+
+  $("#open").className = "";
+  $("#open").innerHTML = d.open.length ? `<div class="table-wrap"><table><thead><tr><th>Ticker</th><th class="l">Side</th><th>Qty</th>
+    <th>Avg price</th><th>Value ₹</th><th class="l">Product</th><th>Since</th><th></th></tr></thead><tbody>
+    ${d.open.map(p => `<tr><td>${esc(p.symbol)}</td><td class="l ${p.direction === "LONG" ? "pos" : "neg"}">${p.direction}</td>
+      <td>${p.quantity}</td><td>${fmt(p.avg_price)}</td><td>${fmt(p.value)}</td><td class="l">${p.products.map(tag).join(" ")}</td>
+      <td>${esc(p.since)}</td><td><div class="row">
+        ${p.lots.some(l => l.product === "INTRADAY") ? `<button data-mtf-pos="${esc(p.symbol)}" title="Mark the intraday entries of this position as MTF">Convert to MTF</button>` : ""}
+        <button data-close="${esc(p.symbol)}">${p.direction === "LONG" ? "Record sell" : "Record buy"}</button></div></td></tr>`).join("")}
+    </tbody></table></div>` : '<p class="muted">No open positions.</p>';
+
+  $("#closed").className = "";
+  $("#closed").innerHTML = d.closed.length ? `<div class="table-wrap"><table><thead><tr><th>Ticker</th><th class="l">Side</th><th>Qty</th>
+    <th>Opened</th><th>Open ₹</th><th>Closed</th><th>Close ₹</th><th>Days</th><th class="l">Product</th><th>P&L ₹</th></tr></thead><tbody>
+    ${d.closed.map(c => `<tr><td>${esc(c.symbol)}</td><td class="l">${c.direction}</td><td>${c.quantity}</td>
+      <td>${when(c.open_date, c.open_time)}</td><td>${fmt(c.open_price)}</td><td>${when(c.close_date, c.close_time)}</td>
+      <td>${fmt(c.close_price)}</td><td>${c.days_held}</td><td class="l">${tag(c.product)}</td>
+      <td class="${pnlCls(c.pnl)}">${fmt(c.pnl)}</td></tr>`).join("")}</tbody></table></div>`
+    : '<p class="muted">No closed trades yet. Record a sell against a buy to close it.</p>';
+
+  // Only buys with quantity still open can be converted to MTF.
+  const openBuyIds = new Set(d.open.filter(p => p.direction === "LONG").flatMap(p => p.lots.map(l => l.id)));
+  $("#legs").className = "";
+  $("#legs").innerHTML = d.legs.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th class="l">Ticker</th><th class="l">Side</th>
+    <th>Qty</th><th>Price</th><th>Value ₹</th><th class="l">Product</th><th class="l">Strategy</th><th class="l">Notes</th><th></th></tr></thead><tbody>
+    ${d.legs.map(l => `<tr><td>${when(l.trade_date, l.trade_time)}</td><td class="l">${esc(l.symbol)}</td>
+      <td class="l ${l.side === "BUY" ? "pos" : "neg"}">${l.side}</td><td>${l.quantity}</td><td>${fmt(l.price)}</td><td>${fmt(l.value)}</td>
+      <td class="l">${tag(l.product)}</td><td class="l muted">${esc(l.strategy || "")}</td>
+      <td class="l" style="white-space:normal;max-width:240px">${esc(l.notes || "")}</td>
+      <td><div class="row">${l.product !== "INTRADAY" ? "" : openBuyIds.has(l.id)
+          ? `<button data-mtf="${l.id}" title="Convert this open intraday buy to MTF">→ MTF</button>`
+          : `<button disabled title="${l.side === "BUY" ? "Already sold, so it can't be converted" : "Only buys can be converted"}">→ MTF</button>`}
+        <button data-edit="${l.id}">Edit</button><button data-del="${l.id}">Delete</button></div></td></tr>`).join("")}
+    </tbody></table></div>` : '<p class="muted">No entries yet.</p>';
+}
+
+async function load() {
+  const {data, error} = await api("/api/journal");
+  if (error) { ["#summary", "#open", "#closed", "#legs"].forEach(id => { $(id).className = "err"; $(id).textContent = error; }); return; }
+  render(data);
+}
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const body = Object.fromEntries(new FormData(form));
+  const r = editing ? await api(`/api/journal/${editing}`, {method: "PUT", json: body}) : await api("/api/journal", {json: body});
+  $("#err").textContent = r.error || "";
+  if (!r.error) { stopEdit(); load(); }
+});
+$("#cancel").addEventListener("click", stopEdit);
+
+document.querySelector("main").addEventListener("click", async (e) => {
+  const b = e.target.closest("button"); if (!b || b.form === form) return;
+  const ds = b.dataset;
+  if (ds.edit) startEdit(state.legs.find(l => l.id === +ds.edit));
+  else if (ds.del && confirm("Delete this entry? Positions and P&L will be recalculated.")) {
+    await api(`/api/journal/${ds.del}`, {method: "DELETE"}); if (editing === +ds.del) stopEdit(); load();
+  } else if (ds.mtf) {
+    await api(`/api/journal/${ds.mtf}/product`, {json: {product: "MTF"}}); load();
+  } else if (ds.mtfPos) {
+    const pos = state.open.find(p => p.symbol === ds.mtfPos);
+    for (const lot of pos.lots.filter(l => l.product === "INTRADAY")) await api(`/api/journal/${lot.id}/product`, {json: {product: "MTF"}});
+    load();
+  } else if (ds.close) {
+    const pos = state.open.find(p => p.symbol === ds.close);
+    stopEdit();
+    fill({symbol: pos.symbol.replace(/^NSE_/, ""), side: pos.direction === "LONG" ? "SELL" : "BUY", quantity: pos.quantity,
+          product: pos.lots[0].product, price: "", trade_time: ""});
+    form.price.focus();
+  }
+});
+load();
+</script>
+{% endblock %}

@@ -1,0 +1,30 @@
+<script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+<script>
+// Renders candles + indicator lines + BUY/SELL markers (+ optional trade markers).
+function renderPriceChart(el, data, extraMarkers=[]) {
+  el.innerHTML = "";
+  if (!window.LightweightCharts) { el.textContent = "Chart library failed to load (needs internet)."; return; }
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  const chart = LightweightCharts.createChart(el, {
+    height: 380, layout: {background: {color: "transparent"}, textColor: dark ? "#9097a8" : "#6b7385"},
+    grid: {vertLines: {color: dark ? "#222838" : "#eef0f4"}, horzLines: {color: dark ? "#222838" : "#eef0f4"}},
+    timeScale: {timeVisible: true, secondsVisible: false}, rightPriceScale: {borderVisible: false},
+  });
+  const candles = chart.addCandlestickSeries({upColor: "#0f9d6b", downColor: "#d64545",
+    wickUpColor: "#0f9d6b", wickDownColor: "#d64545", borderVisible: false});
+  candles.setData(data.candles);
+  for (const line of Object.values(data.lines || {})) {
+    chart.addLineSeries({color: line.color, lineWidth: 2, title: line.label,
+      priceLineVisible: false, lastValueVisible: false}).setData(line.data);
+  }
+  const STYLE = {BUY: ["belowBar", "#0f9d6b", "arrowUp", "BUY"], SELL: ["aboveBar", "#d64545", "arrowDown", "SELL"],
+                 SHORT: ["aboveBar", "#9b59b6", "circle", "SHORT"]};
+  const markers = (data.markers || []).map(m => { const [position, color, shape, text] = STYLE[m.signal] || STYLE.SELL;
+    return {time: m.time, position, color, shape, text}; });
+  candles.setMarkers([...markers, ...extraMarkers].sort((a, b) => a.time - b.time));
+  chart.timeScale().fitContent();
+  new ResizeObserver(() => chart.applyOptions({width: el.clientWidth})).observe(el);
+  return chart;
+}
+const toEpoch = (s) => Math.floor(new Date(s.replace(" ", "T") + "Z").getTime() / 1000);
+</script>

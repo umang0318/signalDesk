@@ -1,85 +1,116 @@
-"""Flask app: a local, read-only dashboard for a Groww account."""
+"""Flask app factory: a local, read-only Groww workbench.
+
+Layers (see README "Architecture"):
+  strategies/   strategy plug-ins (registry + base class)
+  marketdata    candle sources (registry) + database cache
+  live, signals scan/chart views and signal labelling, strategy-agnostic
+  backtest, charges, journal, decisions, watchlist   domain logic
+  web/          one Flask blueprint per feature
+"""
 
 from __future__ import annotations
 
-import os
+import contextlib
+import logging
+import time
 from pathlib import Path
-from typing import Any
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, g, jsonify, render_template, request
+from werkzeug.exceptions import HTTPException
 
-from .broker import BrokerError, ReadOnlyGroww
-from .config import PROJECT_ROOT, CredentialsError, load_credentials
-from .watchlist import Watchlist
+from . import journal
+from . import watchlist as wl
+from .broker import ReadOnlyGroww
+from .config import PROJECT_ROOT, CredentialsError, load_credentials, load_settings
+from .logging_setup import configure_logging
+from .marketdata import SOURCES
+from .services import DatabaseUnavailable, Services
+from .strategies import all_strategies
+from .web import BLUEPRINTS
+
+log = logging.getLogger(__name__)
+access_log = logging.getLogger("groww_claude.access")
 
 
-def create_app(broker: ReadOnlyGroww | None = None, watchlist_path: Path | None = None) -> Flask:
+def create_app(
+    broker: ReadOnlyGroww | None = None,
+    db_url: str | None = None,
+    legacy_watchlist: Path | None = None,
+) -> Flask:
     app = Flask(__name__)
-    broker = broker or ReadOnlyGroww(load_credentials)
-    watchlist = Watchlist(watchlist_path or PROJECT_ROOT / "data" / "watchlist.json")
+    legacy = legacy_watchlist or PROJECT_ROOT / "data" / "watchlist.json"
 
-    def safe(fn) -> tuple[Any, str | None]:
-        try:
-            return fn(), None
-        except (BrokerError, CredentialsError) as exc:
-            return None, str(exc)
+    def on_first_connect(s) -> None:
+        wl.seed_defaults(s, legacy)
+        journal.migrate_old_trades(s)
 
-    @app.get("/")
-    def index():
-        return render_template("index.html")
+    svc = Services(broker or ReadOnlyGroww(load_credentials), db_url, on_init=on_first_connect)
+    app.extensions["services"] = svc
+    for bp in BLUEPRINTS:
+        app.register_blueprint(bp)
 
-    @app.get("/api/profile")
-    def profile():
-        return _respond(*safe(broker.profile))
+    @app.before_request
+    def _start_timer():
+        g.started = time.monotonic()
 
-    @app.get("/api/funds")
-    def funds():
-        return _respond(*safe(broker.margins))
+    @app.after_request
+    def _log_request(resp):
+        if request.path.startswith("/api/"):
+            ms = (time.monotonic() - g.get("started", time.monotonic())) * 1000
+            level = logging.WARNING if resp.status_code >= 400 else logging.INFO
+            access_log.log(
+                level,
+                "%s %s -> %d in %.0f ms",
+                request.method,
+                request.full_path.rstrip("?"),
+                resp.status_code,
+                ms,
+            )
+        return resp
 
-    @app.get("/api/holdings")
-    def holdings():
-        return _respond(*safe(broker.holdings))
+    @app.errorhandler(Exception)
+    def _unhandled(exc):
+        if isinstance(exc, HTTPException):
+            return exc
+        log.exception("Unhandled error on %s %s", request.method, request.path)
+        if request.path.startswith("/api/"):
+            return jsonify({"data": None, "error": "Internal error (details in the log file)"}), 500
+        return render_template("error.html", message="Something went wrong. See the log file."), 500
 
-    @app.get("/api/positions")
-    def positions():
-        return _respond(*safe(broker.positions))
+    @app.errorhandler(DatabaseUnavailable)
+    def db_down(exc):
+        if request.path.startswith("/api/"):
+            return jsonify({"data": None, "error": str(exc)}), 503
+        return render_template("error.html", message=str(exc)), 503
 
-    @app.get("/api/watchlist")
-    def get_watchlist():
-        symbols = watchlist.items()
-        quotes, err = safe(lambda: broker.ltp(symbols)) if symbols else ({}, None)
-        rows = [{"symbol": s, "ltp": (quotes or {}).get(s)} for s in symbols]
-        return jsonify({"data": rows, "error": err})
-
-    @app.post("/api/watchlist")
-    def add_watchlist():
-        try:
-            sym = watchlist.add((request.get_json(silent=True) or {}).get("symbol", ""))
-        except ValueError as exc:
-            return jsonify({"error": str(exc)}), 400
-        return jsonify({"data": sym, "error": None})
-
-    @app.delete("/api/watchlist/<symbol>")
-    def remove_watchlist(symbol: str):
-        try:
-            watchlist.remove(symbol)
-        except ValueError as exc:
-            return jsonify({"error": str(exc)}), 400
-        return jsonify({"data": symbol, "error": None})
-
-    @app.post("/api/reconnect")
-    def reconnect():
-        broker.reset()
-        return jsonify({"data": "ok", "error": None})
+    @app.context_processor
+    def layout_context():
+        # Connect early so the sidebar can show which database is in use.
+        with contextlib.suppress(DatabaseUnavailable):
+            svc.Session  # noqa: B018
+        return {
+            "nav_strategies": all_strategies(),
+            "default_source": svc.settings.data_source,
+            "sources": SOURCES,
+            "db_label": svc.db_label,
+        }
 
     return app
 
 
-def _respond(data: Any, error: str | None):
-    return jsonify({"data": data, "error": error}), (200 if error is None else 502)
-
-
 def main() -> None:
-    port = int(os.getenv("FLASK_PORT", "5050"))
+    settings = load_settings()
+    secrets: list[str] = []
+    with contextlib.suppress(CredentialsError):
+        creds = load_credentials()
+        secrets = [creds.api_key, creds.api_secret]
+    configure_logging(settings.logging, secrets)
+    log.info(
+        "Starting groww-claude on http://127.0.0.1:%d (data source %s, cache %s, log file %s)",
+        settings.port,
+        settings.data_source,
+        settings.cache_mode,
+        settings.logging.file or "off",
+    )
     # Bind to localhost only: this page shows private account data.
-    create_app().run(host="127.0.0.1", port=port, debug=False)
+    create_app().run(host="127.0.0.1", port=settings.port, debug=False)

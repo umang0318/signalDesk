@@ -1,0 +1,211 @@
+{% extends "base.html" %}
+{% import "_controls.html" as ui with context %}
+{% block title %}Backtest · Groww Trader{% endblock %}
+{% block head %}
+<style>
+  .stats { display:grid; gap:10px; grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)); }
+  .stat { border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .stat .k { font-size:12px; color:var(--muted); } .stat .v { font-size:18px; font-weight:600; font-variant-numeric:tabular-nums; }
+  tr.click { cursor:pointer; } tr.click:hover td { background:var(--bg); }
+</style>
+{% endblock %}
+{% block body %}
+<header><h1>Backtest</h1>
+  <span class="muted">Intraday: buy at a BUY candle's close, exit at a SELL candle or square-off. Short-sell calls are optional.</span></header>
+<main>
+  <section class="wide">
+    <form id="bt" class="row">
+      <label class="field">Strategy<select name="strategy" id="strategy">
+        {% for s in strategies %}<option value="{{ s.slug }}">{{ s.name }}</option>{% endfor %}</select></label>
+      <label class="field">Watchlist<select name="watchlist" id="watchlist"></select></label>
+      <label class="field">or symbols<input name="symbols" placeholder="RELIANCE, INFY" style="width:180px"></label>
+      <label class="field">From<input type="date" name="start" id="start" required></label>
+      <label class="field">To<input type="date" name="end" id="end" required></label>
+      {{ ui.source_select() }}
+      {% for strategy in strategies %}
+        <div class="row params" data-slug="{{ strategy.slug }}" style="display:contents">{% include "_params.html" %}</div>
+      {% endfor %}
+      {{ ui.toggle("include_charges", "Charges", "Include Groww charges", checked=True,
+           help="Brokerage, STT, stamp duty, exchange, SEBI, IPFT and GST (rates in config.toml)") }}
+      {{ ui.toggle("include_shorts", "Short sells", "Include short-sell calls",
+           help="A sell signal with no long open is a short-sell call. Tick to trade those as intraday shorts (covered at the next buy signal or square-off).") }}
+      <button class="primary" id="run">Run backtest</button>
+    </form>
+    <p class="muted" style="font-size:12px;margin:8px 0 0">Candles are downloaded from Groww once and cached in the database.</p>
+  </section>
+  <div id="out" style="display:contents"></div>
+</main>
+{% endblock %}
+{% block scripts %}
+{% include "_chart.html" %}
+<script>
+const form = $("#bt");
+const CHARGE_NAMES = {brokerage: "Brokerage", stt: "STT", stamp_duty: "Stamp duty", exchange: "Exchange",
+                      sebi: "SEBI", ipft: "IPFT", gst: "GST"};
+let last = null;
+
+function syncParams() {
+  const slug = $("#strategy").value;
+  document.querySelectorAll(".params").forEach(el => {
+    const on = el.dataset.slug === slug;
+    el.style.display = on ? "contents" : "none";
+    el.querySelectorAll("input").forEach(i => i.disabled = !on);
+  });
+}
+
+function stat(k, v, cls="") { return `<div class="stat"><div class="k">${esc(k)}</div><div class="v ${cls}">${esc(v)}</div></div>`; }
+
+function render(d) {
+  const s = d.summary;
+  const errs = Object.entries(d.errors).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join("<br>");
+  $("#out").innerHTML = `
+  <section class="wide"><h2>Summary <span class="muted" style="font-weight:400">${d.source === "sample" ? "sample data" : "Groww data"}</span></h2>
+    <div class="stats">${stat(d.charges_applied ? "Net P&L after charges (₹)" : "P&L, no charges (₹)", fmt(s.net_pnl), pnlCls(s.net_pnl))}
+      ${d.charges_applied ? stat("Gross P&L (₹)", fmt(s.gross_pnl), pnlCls(s.gross_pnl)) + stat("Total charges (₹)", fmt(s.charges), "neg") : ""}
+      ${stat("Trades", s.trades)}
+      ${stat("Win rate", s.win_rate + "%")}${stat("Avg P&L (₹)", fmt(s.avg_pnl), pnlCls(s.avg_pnl))}
+      ${stat("Best (₹)", fmt(s.best), "pos")}${stat("Worst (₹)", fmt(s.worst), "neg")}
+      ${stat("Profit factor", s.profit_factor ?? "—")}${stat("Max drawdown (₹)", fmt(s.max_drawdown), "neg")}</div>
+    ${d.charges_applied && s.trades ? `<p class="muted" style="font-size:12px;margin:10px 0 0">Charges: ${Object.entries(s.charge_breakdown)
+      .filter(([k]) => k !== "total").map(([k, v]) => `${esc(CHARGE_NAMES[k] || label(k))} ₹${fmt(v)}`).join(" · ")}. Win rate, averages and the equity curve are after charges.</p>` : ""}
+    ${d.shorts_included ? `<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Side</th><th>Trades</th><th>Win rate</th>
+      <th>Gross P&L ₹</th><th>Charges ₹</th><th>Net P&L ₹</th></tr></thead><tbody>
+      ${[["Long", s.by_side.long], ["Short", s.by_side.short]].map(([n, b]) => `<tr><td>${n}</td><td>${b.trades}</td><td>${b.win_rate}%</td>
+        <td class="${pnlCls(b.gross_pnl)}">${fmt(b.gross_pnl)}</td><td class="muted">${fmt(b.charges)}</td>
+        <td class="${pnlCls(b.net_pnl)}">${fmt(b.net_pnl)}</td></tr>`).join("")}</tbody></table></div>`
+      : '<p class="muted" style="font-size:12px;margin:8px 0 0">Long trades only. Tick "Include short-sell calls" to also trade short-sell calls.</p>'}
+    ${d.data_stats ? `<p class="muted" style="font-size:12px;margin:8px 0 0">Data: ${d.data_stats.requests} Groww request(s) for
+      ${d.data_stats.days_downloaded} missing ticker-day(s); ${d.data_stats.days_from_cache} ticker-day(s) came from the database.</p>` : ""}
+    ${errs ? `<p class="err">${errs}</p>` : ""}</section>
+  <section class="wide"><h2>Equity curve (cumulative P&L)</h2><div id="equity"></div></section>
+  <section class="wide"><h2>By ticker <span class="muted" style="font-weight:400">click a ticker for its chart</span></h2><div class="table-wrap"><table><thead><tr><th>Ticker</th><th>Trades</th><th>Win rate</th>
+    <th>Gross P&L</th><th>Charges</th><th>Net P&L</th><th>Avg</th><th>Best</th><th>Worst</th><th>Max DD</th></tr></thead><tbody>
+    ${d.per_symbol.map(r => `<tr class="click" data-sym="${esc(r.symbol)}"><td><b>${esc(r.symbol)}</b></td><td>${r.trades}</td><td>${r.win_rate}%</td>
+      <td class="${pnlCls(r.gross_pnl)}">${fmt(r.gross_pnl)}</td><td class="muted">${fmt(r.charges)}</td>
+      <td class="${pnlCls(r.net_pnl)}">${fmt(r.net_pnl)}</td><td class="${pnlCls(r.avg_pnl)}">${fmt(r.avg_pnl)}</td>
+      <td>${fmt(r.best)}</td><td>${fmt(r.worst)}</td><td>${fmt(r.max_drawdown)}</td></tr>`).join("")}</tbody></table></div></section>
+  <section class="wide" id="ticker-card" hidden>
+    <h2><span id="ticker-title"></span>
+      <span class="row" style="align-items:center;font-weight:400">
+        <select id="ticker-pick">${d.per_symbol.map(r => `<option>${esc(r.symbol)}</option>`).join("")}</select>
+        <button type="button" id="ticker-fit">Show whole period</button></span></h2>
+    <p class="muted" style="margin:-6px 0 8px;font-size:12px">5-minute candles with the strategy's indicator lines.
+      ▲ green B = buy, ▼ red S = sell/exit, purple SS = short sell, C = cover. Click a trade below to zoom to its day; scroll or drag the chart to move.</p>
+    <div id="ticker-chart"></div>
+    <div id="ticker-trades" style="margin-top:12px"></div>
+  </section>
+  <section class="wide"><h2>All trades <span class="muted" style="font-weight:400">click a row to open it on its ticker chart</span></h2>
+    <div class="table-wrap"><table><thead><tr><th>Ticker</th><th>Side</th><th>Entry</th><th>Entry ₹</th><th>Exit</th><th>Exit ₹</th>
+    <th>Qty</th><th>Gross ₹</th><th>Charges ₹</th><th>Net P&L ₹</th><th>Return</th><th class="l">Exit reason</th></tr></thead><tbody>
+    ${d.trades.map((t, i) => `<tr class="click" data-i="${i}"><td>${esc(t.symbol)}</td><td class="${t.side === "SHORT" ? "neg" : "pos"}">${t.side}</td><td>${esc(t.entry_time)}</td><td>${fmt(t.entry_price)}</td>
+      <td>${esc(t.exit_time.slice(11))}</td><td>${fmt(t.exit_price)}</td><td>${t.quantity}</td>
+      <td class="${pnlCls(t.gross_pnl)}">${fmt(t.gross_pnl)}</td><td class="muted">${fmt(t.charges)}</td>
+      <td class="${pnlCls(t.pnl)}">${fmt(t.pnl)}</td><td class="${pnlCls(t.return_pct)}">${t.return_pct}%</td>
+      <td class="l muted">${esc(t.exit_reason)}</td></tr>`).join("") || '<tr><td colspan="12" class="muted">No trades.</td></tr>'}
+    </tbody></table></div></section>`;
+  drawEquity(s.equity_curve);
+}
+
+function drawEquity(curve) {
+  const el = $("#equity");
+  if (!curve.length) { el.innerHTML = '<p class="muted">No trades.</p>'; return; }
+  if (!window.LightweightCharts) { el.textContent = "Chart library failed to load."; return; }
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  const chart = LightweightCharts.createChart(el, {height: 260, layout: {background: {color: "transparent"},
+    textColor: dark ? "#9097a8" : "#6b7385"}, grid: {vertLines: {visible: false}, horzLines: {color: dark ? "#222838" : "#eef0f4"}},
+    timeScale: {timeVisible: true}, rightPriceScale: {borderVisible: false}});
+  const pts = []; let prev = -Infinity;
+  for (const p of curve) { let t = toEpoch(p.time); if (t <= prev) t = prev + 1; prev = t; pts.push({time: t, value: p.equity}); }
+  chart.addBaselineSeries({baseValue: {type: "price", price: 0}, lineWidth: 2}).setData(pts);
+  chart.timeScale().fitContent();
+  new ResizeObserver(() => chart.applyOptions({width: el.clientWidth})).observe(el);
+}
+
+let tickerChart = null, tickerSym = null;
+
+function chartParams(sym) {
+  const p = new URLSearchParams(last.params);
+  if (last.include_shorts) p.set("show_shorts", "on");
+  p.set("source", last.source); p.set("symbol", sym); p.set("start", last.start); p.set("end", last.end);
+  return p;
+}
+
+function zoomToDay(day) {
+  if (!tickerChart) return;
+  tickerChart.timeScale().setVisibleRange({from: toEpoch(`${day} 09:15`), to: toEpoch(`${day} 15:30`)});
+}
+
+async function showTicker(sym, focus) {
+  const card = $("#ticker-card"); card.hidden = false;
+  $("#ticker-pick").value = sym;
+  const trades = last.trades.filter(t => t.symbol === sym);
+  const pnl = trades.reduce((a, t) => a + t.pnl, 0);
+  $("#ticker-title").innerHTML = `${esc(sym)} · ${trades.length} trades · <span class="${pnlCls(pnl)}">₹${fmt(pnl)}</span>`;
+  if (tickerSym !== sym) {
+    tickerSym = sym;
+    $("#ticker-chart").innerHTML = '<p class="muted">Loading chart…</p>';
+    const {data, error} = await api(`/api/strategies/${last.strategy}/chart?${chartParams(sym)}`);
+    if (error) { $("#ticker-chart").textContent = error; tickerChart = null; return; }
+    const pl = (t) => `(${t.pnl >= 0 ? "+" : ""}${fmt(t.pnl)})`;
+    const marks = trades.flatMap(t => t.side === "SHORT" ? [
+      {time: toEpoch(t.entry_time), position: "aboveBar", color: "#9b59b6", shape: "arrowDown", text: `SS ${fmt(t.entry_price)}`},
+      {time: toEpoch(t.exit_time), position: "belowBar", color: "#9b59b6", shape: "arrowUp", text: `C ${fmt(t.exit_price)} ${pl(t)}`},
+    ] : [
+      {time: toEpoch(t.entry_time), position: "belowBar", color: "#0f9d6b", shape: "arrowUp", text: `B ${fmt(t.entry_price)}`},
+      {time: toEpoch(t.exit_time), position: "aboveBar", color: "#d64545", shape: "arrowDown", text: `S ${fmt(t.exit_price)} ${pl(t)}`},
+    ]);
+    // Show the strategy's own signal markers only when they aren't already an entry/exit.
+    const used = new Set(marks.map(m => m.time));
+    tickerChart = renderPriceChart($("#ticker-chart"), {...data, markers: data.markers.filter(m => !used.has(m.time))}, marks);
+    $("#ticker-trades").innerHTML = trades.length ? `<div class="table-wrap"><table><thead><tr><th>Day</th><th>Side</th><th>Entry</th><th>Entry ₹</th>
+      <th>Exit</th><th>Exit ₹</th><th>Qty</th><th>Gross ₹</th><th>Charges ₹</th><th>Net P&L ₹</th><th>Return</th><th class="l">Exit reason</th></tr></thead><tbody>
+      ${trades.map(t => `<tr class="click" data-day="${t.entry_time.slice(0, 10)}"><td>${t.entry_time.slice(0, 10)}</td>
+        <td class="${t.side === "SHORT" ? "neg" : "pos"}">${t.side}</td>
+        <td>${t.entry_time.slice(11)}</td><td>${fmt(t.entry_price)}</td><td>${t.exit_time.slice(11)}</td><td>${fmt(t.exit_price)}</td>
+        <td>${t.quantity}</td><td class="${pnlCls(t.gross_pnl)}">${fmt(t.gross_pnl)}</td><td class="muted">${fmt(t.charges)}</td>
+        <td class="${pnlCls(t.pnl)}">${fmt(t.pnl)}</td><td class="${pnlCls(t.return_pct)}">${t.return_pct}%</td>
+        <td class="l muted">${esc(t.exit_reason)}</td></tr>`).join("")}</tbody></table></div>`
+      : '<p class="muted">No trades for this ticker in this period.</p>';
+  }
+  if (focus) zoomToDay(focus.entry_time.slice(0, 10));
+  else if (trades.length) zoomToDay(trades[0].entry_time.slice(0, 10));
+  card.scrollIntoView({behavior: "smooth", block: "start"});
+}
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = new FormData(form);
+  const slug = f.get("strategy");
+  const params = {};
+  document.querySelectorAll(`.params[data-slug="${slug}"] input`).forEach(i => params[i.name] = i.value);
+  last = {strategy: slug, watchlist: f.get("watchlist"), symbols: f.get("symbols"), start: f.get("start"),
+          end: f.get("end"), source: f.get("source"), params, include_charges: f.get("include_charges") === "on",
+          include_shorts: f.get("include_shorts") === "on"};
+  $("#run").disabled = true; $("#run").textContent = "Running…";
+  $("#out").innerHTML = '<section class="wide muted">Downloading candles and running… this can take a while the first time.</section>';
+  const {data, error} = await api("/api/backtest", {json: last});
+  $("#run").disabled = false; $("#run").textContent = "Run backtest";
+  if (error) { $("#out").innerHTML = `<section class="wide err">${esc(error)}</section>`; return; }
+  last.trades = data.trades;
+  tickerSym = null; tickerChart = null;
+  render(data);
+  const first = data.per_symbol.find(r => r.trades > 0) || data.per_symbol[0];
+  if (first) showTicker(first.symbol);
+});
+$("#out").addEventListener("click", (e) => {
+  if (e.target.id === "ticker-fit") { tickerChart?.timeScale().fitContent(); return; }
+  const tr = e.target.closest("tr.click"); if (!tr) return;
+  if (tr.dataset.sym) showTicker(tr.dataset.sym);
+  else if (tr.dataset.day) { zoomToDay(tr.dataset.day); $("#ticker-chart").scrollIntoView({behavior: "smooth", block: "center"}); }
+  else if (tr.dataset.i) { const t = last.trades[+tr.dataset.i]; showTicker(t.symbol, t); }
+});
+$("#out").addEventListener("change", (e) => { if (e.target.id === "ticker-pick") showTicker(e.target.value); });
+$("#strategy").addEventListener("change", syncParams);
+$("#watchlist").addEventListener("change", (e) => localStorage.setItem("watchlist", e.target.value));
+
+const today = new Date(), from = new Date(today - 14 * 864e5);
+$("#end").value = today.toISOString().slice(0, 10); $("#start").value = from.toISOString().slice(0, 10);
+syncParams();
+loadWatchlists($("#watchlist"));
+</script>
+{% endblock %}

@@ -1,0 +1,71 @@
+# groww-claude settings. No secrets here: API keys stay in the `keys` file.
+# Environment variables (DATABASE_URL, DATA_SOURCE, FLASK_PORT) override these.
+
+[database]
+# "postgres" - use Postgres only
+# "sqlite"   - use a local SQLite file (no install needed)
+# "auto"     - use Postgres if it's reachable, otherwise fall back to SQLite
+backend = "auto"
+postgres_url = "postgresql+psycopg://localhost/groww"
+# Relative paths are inside the project folder.
+sqlite_path = "data/groww.db"
+
+[app]
+port = 5050
+# "groww" for real candles, "sample" for synthetic test candles
+data_source = "groww"
+
+[data]
+# "incremental": per ticker, download only candles that aren't in the database yet
+#                (missing days, plus only the new bars of a day stored mid-session).
+# "refresh":     re-download the whole requested range every time (slower, more API calls).
+cache_mode = "incremental"
+# Days of 5-minute candles per API request (Groww allows at most 30).
+max_days_per_request = 30
+
+[groww]
+# Overall cap on Groww API requests per second, shared by every page, strategy scan and
+# backtest download in the app. Extra requests wait their turn.
+rate_limit_per_second = 8
+# If Groww still answers "rate limit breached", wait and retry this many times,
+# doubling the wait each time (1s, 2s, 4s, 8s with the defaults).
+max_retries = 4
+retry_base_seconds = 1.0
+
+[groww.limits]
+# Groww limits each request *type* separately: [per second, per minute].
+# Values from groww.in/trade-api/docs. Historical candles aren't documented there,
+# so that one is a cautious guess: lower it if you still see rate-limit errors.
+auth = [5, 30]           # access token (Groww also allows only 150 per day)
+live_data = [10, 300]    # LTP / quotes
+non_trading = [20, 500]  # profile, holdings, positions, margin
+historical = [3, 100]    # 5-minute candles for strategies and backtests
+
+[charges]
+# Intraday equity charges applied in backtests (percent of order value unless noted).
+# Defaults follow groww.in/pricing as of 2026-11-22; edit if Groww changes them.
+brokerage_pct = 0.1        # per executed order...
+brokerage_max = 20.0       # ...capped at this many rupees
+brokerage_min = 5.0        # ...with this minimum
+stt_sell_pct = 0.025       # STT, sell side only
+stamp_buy_pct = 0.003      # stamp duty, buy side only
+exchange_nse_pct = 0.00307 # exchange transaction charge, both sides
+exchange_bse_pct = 0.00375
+sebi_pct = 0.0001          # SEBI turnover fee, both sides
+ipft_nse_pct = 0.0001      # NSE investor protection fund, both sides
+gst_pct = 18.0             # GST on brokerage + exchange + SEBI + IPFT
+
+[logging]
+# DEBUG shows every Groww API call with timings; INFO shows logins, downloads, scans,
+# backtests, API requests and changes; WARNING and above shows only problems.
+level = "INFO"
+console = true                     # print to the terminal running the server
+file = "logs/groww-claude.log"     # set to "" to turn the log file off
+max_bytes = 5000000                # rotate the file at ~5 MB...
+backup_count = 5                   # ...keeping 5 old files
+format = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
+
+[logging.levels]
+# Per-module overrides, e.g. "groww_claude.broker" = "DEBUG" to trace every API call.
+"groww_claude.access" = "INFO"     # one line per /api request
+"werkzeug" = "WARNING"             # Flask's own access log (duplicate of the above)

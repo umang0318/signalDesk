@@ -1,0 +1,15 @@
+{# Reusable form controls. Import with: {% import "_controls.html" as ui %} #}
+
+{# Data source dropdown, built from the source registry (marketdata.SOURCES). #}
+{% macro source_select() -%}
+<label class="field">Data<select name="source">
+  {% for name, spec in sources.items() %}<option value="{{ name }}" {{ 'selected' if name == default_source }}>{{ spec.label }}</option>{% endfor %}
+</select></label>
+{%- endmacro %}
+
+{# A labelled checkbox laid out like the other form fields. #}
+{% macro toggle(name, heading, text, help="", checked=False) -%}
+<label class="field" title="{{ help }}">{{ heading }}
+  <span style="display:flex;align-items:center;gap:6px;height:32px;color:var(--text)">
+  <input type="checkbox" name="{{ name }}" id="{{ name }}" style="width:auto" {{ 'checked' if checked }}> {{ text }}</span></label>
+{%- endmacro %}

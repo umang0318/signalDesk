@@ -20,3 +20,6 @@ build/
 
 # Server output
 server.log
+
+# Logs
+logs/

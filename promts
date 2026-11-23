@@ -1,3 +1,0 @@
-I want to setup a python + flask environment, uv as package manager where I want to build a trading system for myself. I have created a folder with the name groww-claude at location /Users/umangvarshney/stock-market/groww-claude, put all the project files inside that.
-I will be using Groww as my broker and will be using its api to connect to my account. I will be using groww api-key and secret key. I have created a file /Users/umangvarshney/stock-market/groww-claude/keys which have my API-key and API-secret inside the /Users/umangvarshney/stock-market/groww-claude folder.
-Can you please set it up with all the required development tools and create a web page which can connect with my groww account and show the profile details, funds,watchlist etc

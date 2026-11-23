@@ -1,0 +1,29 @@
+I want to setup a python + flask environment, uv as package manager where I want to build a trading system for myself. I have created a folder with the name groww-claude at location /Users/umangvarshney/stock-market/groww-claude, put all the project files inside that.
+I will be using Groww as my broker and will be using its api to connect to my account. I will be using groww api-key and secret key. I have created a file /Users/umangvarshney/stock-market/groww-claude/keys which have my API-key and API-secret inside the /Users/umangvarshney/stock-market/groww-claude folder.
+Can you please set it up with all the required development tools and create a web page which can connect with my groww account and show the profile details, funds,watchlist etc
+
+
+
+I want to build a watchlist-sma-cross on 5 min candel, cash strategy to intraday trade it during market hours and a backtester + trade-viewer web app. Build an app that can run on an intraday watchlist-sma-cross on selected wathclist comprising of multiple tickers.
+
+Create a webpage where I can see the results of the strategy using 5-minute historical data which can be downloaded from Groww API.
+
+Create a form where I can add the trade I have taken on that day. Plan first, show me the plan, then build.
+
+Create a good design independent for each strategy which I will add in future for the same so that it is easy to use.
+
+watchlist-sma-cross strategy rules
+    Signal:
+        Buy signal when the green candel crosses and closes above the 5 min SMA cointinued only from previous day of the tickers in the selected wachtlist . Timeframe is 5m resampled from 5m bars aligned to the 09:25 open.
+
+        Entry window: No self entry only alert on such cases. Dynamically create the page of the tickers in the wacthlist and display in green the tickers which are on buy side and red which are on sell side. It should be refreshed every 5 mins
+
+        Exit: sell signal for the red candel  crosses and closes below  the SMA on the ticker in the selcted watch list
+
+        Sizing: tell  the number of stocks for amount of INR 300000
+
+Data: Get the data using Groww APIs and store them into postgres database. If postgres is not available please install it locally.
+
+Other things
+    Extend the flask app with side panel showing each strategy and each strategy must be having a independent page
+    Add seperate page for back testing where onboarded strategy can be and backtested on the data. for backtest data will be feteched from Grow API
