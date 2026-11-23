@@ -103,6 +103,7 @@ def test_pages_render(client, path):
     resp = client.get(path)
     assert resp.status_code == 200
     assert b"Watchlist SMA cross" in resp.data  # side panel lists the strategy
+    assert b"SignalDesk" in resp.data and b"Groww Trader" not in resp.data
 
 
 def test_unknown_strategy_404(client):
@@ -272,6 +273,10 @@ def test_scan_and_chart_with_sample_data(client):
     c = client.get("/api/strategies/watchlist-sma-cross/chart?symbol=RELIANCE&source=sample")
     assert len(c.json["data"]["candles"]) > 0
     assert "sma" in c.json["data"]["lines"]
+    data = c.json["data"]
+    assert len(data["volume"]) == len(data["candles"])
+    v, k = data["volume"][0], data["candles"][0]
+    assert v["time"] == k["time"] and v["value"] > 0 and v["up"] == (k["close"] >= k["open"])
 
 
 def test_bad_params_are_rejected(client):
@@ -705,7 +710,7 @@ def test_short_calls_hidden_unless_requested(client):
     url = f"/api/strategies/watchlist-sma-cross/scan?watchlist={wid}&source=sample"
     off = client.get(url).json["data"]["alerts"]
     on = client.get(url + "&show_shorts=on").json["data"]["alerts"]
-    assert all(a["signal"] in ("BUY", "SELL") for a in off)
+    assert all(a["signal"] in ("BUY", "EXIT") for a in off)
     assert any(a["signal"] == "SHORT" for a in on)
     assert len(on) > len(off)
     chart = "/api/strategies/watchlist-sma-cross/chart?symbol=RELIANCE&source=sample"
@@ -859,7 +864,13 @@ def test_short_side_tickers_hidden_unless_requested(client):
     assert all(t["side"] in ("BUY", "SELL") for t in off["tiles"])
     assert len(off["tiles"]) + len(off["hidden_short"]) == 8
     shorts_on = {t["symbol"] for t in on["tiles"] if t["side"] == "SHORT"}
-    assert shorts_on == set(off["hidden_short"]) and shorts_on  # sample data has some
+    hidden = set(off["hidden_short"])
+    assert hidden and hidden <= shorts_on  # sample data has some
+    # Short-side tickers that had a buy alert today stay visible (alerts are never lost).
+    kept = shorts_on - hidden
+    alerted = {a["symbol"] for a in off["alerts"]}
+    assert kept <= alerted
+    assert {t["symbol"] for t in off["tiles"]} >= kept
 
 
 def test_mtf_conversion_blocked_once_sold(client):
@@ -1072,3 +1083,146 @@ def test_api_requests_and_backtests_are_logged(client, caplog):
     assert "Backtest watchlist-sma-cross done" in text
     assert "POST /api/backtest -> 200" in text
     assert "Downloaded" in text
+
+
+# ----------------------------------------------------------------- paired alerts
+def test_buy_and_exit_share_one_alert_with_pnl_and_charges():
+    from groww_claude.charges import ChargeRates, round_trip
+    from groww_claude.live import pair_alerts
+
+    ev = [
+        {"time": "2026-11-23 09:40", "signal": "BUY", "price": 1000.0, "quantity": 300},
+        {"time": "2026-11-23 09:50", "signal": "BUY", "price": 1002.0, "quantity": 299},  # repeat
+        {"time": "2026-11-23 10:30", "signal": "SELL", "price": 1010.0, "quantity": 297},
+        {"time": "2026-11-23 11:00", "signal": "SHORT", "price": 1005.0, "quantity": 298},
+        {"time": "2026-11-23 12:00", "signal": "BUY", "price": 1001.0, "quantity": 299},
+    ]
+    rates = ChargeRates()
+    closed, short, still_open = pair_alerts("NSE_X", ev, 1004.0, rates)
+    assert closed["signal"] == "EXIT" and closed["status"] == "closed"
+    assert (closed["buy_time"], closed["exit_time"]) == ("2026-11-23 09:40", "2026-11-23 10:30")
+    assert closed["gross_pnl"] == 3000.0  # (1010 - 1000) x 300
+    expected = round_trip(rates, "NSE_X", 300, 1000.0, 1010.0)["total"]
+    assert closed["charges"] == pytest.approx(expected, abs=0.01)
+    assert closed["net_pnl"] == pytest.approx(3000.0 - expected, abs=0.01)
+    assert short["signal"] == "SHORT"
+    assert still_open["status"] == "open" and still_open["last_price"] == 1004.0
+    assert still_open["gross_pnl"] == pytest.approx(3 * 299)
+
+
+def test_scan_alerts_include_charges(client):
+    wid = client.get("/api/watchlists").json["data"][0]["id"]
+    url = f"/api/strategies/watchlist-sma-cross/scan?watchlist={wid}&source=sample"
+    exits = [a for a in client.get(url).json["data"]["alerts"] if a["signal"] == "EXIT"]
+    assert exits, "sample data should produce at least one buy followed by an exit"
+    a = exits[0]
+    assert a["charges"] > 0
+    assert a["net_pnl"] == pytest.approx(a["gross_pnl"] - a["charges"], abs=0.01)
+
+
+# ----------------------------------------------------------------- persistent alerts
+def test_alerts_are_saved_with_uuid_and_never_deleted(app, client):
+    import uuid
+
+    from groww_claude.db import Alert
+
+    wid = client.get("/api/watchlists").json["data"][0]["id"]
+    base = f"/api/strategies/watchlist-sma-cross/scan?watchlist={wid}&source=sample"
+    first = client.get(base).json["data"]["alerts"]
+    assert first and all(uuid.UUID(a["id"]) for a in first)
+    assert all(a["signal"] != "SHORT" for a in first)
+    svc = app.extensions["services"]
+    with svc.Session() as s:
+        stored = s.query(Alert).count()
+        kinds = {a.kind for a in s.query(Alert)}
+    assert stored == len(first) and kinds == {"LONG"}
+
+    # Shorts are only saved when the box is ticked; they are new rows.
+    with_shorts = client.get(base + "&show_shorts=on").json["data"]["alerts"]
+    assert any(a["signal"] == "SHORT" for a in with_shorts)
+    with svc.Session() as s:
+        assert s.query(Alert).filter_by(kind="SHORT").count() > 0
+        total = s.query(Alert).count()
+
+    # Changing a setting so the strategy no longer produces those alerts doesn't remove
+    # them: they stay in the database and on the page.
+    later = client.get(base + "&first_signal_time=15:00").json["data"]["alerts"]
+    with svc.Session() as s:
+        assert s.query(Alert).count() >= total
+    assert {a["id"] for a in first} <= {a["id"] for a in later}
+
+
+def test_completed_alert_is_closed_with_pnl(app, client):
+    wid = client.get("/api/watchlists").json["data"][0]["id"]
+    url = f"/api/strategies/watchlist-sma-cross/scan?watchlist={wid}&source=sample"
+    alerts = client.get(url).json["data"]["alerts"]
+    closed = [a for a in alerts if a["status"] == "closed"]
+    assert closed
+    a = closed[0]
+    assert a["signal"] == "EXIT" and a["exit_price"] and a["charges"] > 0
+    assert a["net_pnl"] == pytest.approx(a["gross_pnl"] - a["charges"], abs=0.01)
+    # Same alert id on the next scan (updated in place, not duplicated).
+    again = client.get(url).json["data"]["alerts"]
+    assert sorted(x["id"] for x in again) == sorted(x["id"] for x in alerts)
+
+
+def test_alert_sync_opens_then_closes_same_row():
+    from groww_claude.alerts import for_day, sync
+    from groww_claude.db import init_db, make_engine
+
+    Session = init_db(make_engine("sqlite://"))
+    day, now = date(2026, 11, 23), datetime(2026, 11, 23, 10, 0)
+    buy = {
+        "symbol": "NSE_X",
+        "signal": "BUY",
+        "status": "open",
+        "time": "2026-11-23 09:40",
+        "buy_time": "2026-11-23 09:40",
+        "buy_price": 100.0,
+        "quantity": 10,
+        "price": 100.0,
+    }
+    with Session.begin() as s:
+        sync(
+            s,
+            strategy="st",
+            source="sample",
+            day=day,
+            computed=[buy],
+            include_shorts=False,
+            now=now,
+        )
+    closed = {
+        **buy,
+        "signal": "EXIT",
+        "status": "closed",
+        "time": "2026-11-23 10:30",
+        "exit_time": "2026-11-23 10:30",
+        "exit_price": 105.0,
+        "gross_pnl": 50.0,
+        "charges": 10.0,
+        "net_pnl": 40.0,
+    }
+    with Session.begin() as s:
+        sync(
+            s,
+            strategy="st",
+            source="sample",
+            day=day,
+            computed=[closed],
+            include_shorts=False,
+            now=now,
+        )
+        # Computed list empty later (e.g. settings changed): nothing is removed.
+        sync(s, strategy="st", source="sample", day=day, computed=[], include_shorts=False, now=now)
+    with Session() as s:
+        (row,) = for_day(
+            s,
+            strategy="st",
+            source="sample",
+            day=day,
+            include_shorts=False,
+            last_prices={},
+            rates=None,
+        )
+    assert row["status"] == "closed" and row["net_pnl"] == 40.0 and row["exit_price"] == 105.0

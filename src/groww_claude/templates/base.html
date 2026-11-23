@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% block title %}Groww Trader{% endblock %}</title>
+<title>{% block title %}{{ app_name }}{% endblock %}</title>
 <style>
   :root { --bg:#f6f7f9; --card:#fff; --text:#1d2433; --muted:#6b7385; --line:#e4e7ee;
           --accent:#00b386; --bad:#d64545; --good:#0f9d6b; --side:#ffffff;
@@ -17,7 +17,8 @@
          background:var(--bg); color:var(--text); display:flex; min-height:100vh; }
   nav.side { width:220px; flex-shrink:0; background:var(--side); border-right:1px solid var(--line);
              padding:16px 12px; position:sticky; top:0; height:100vh; overflow-y:auto; }
-  nav.side .brand { font-weight:600; font-size:16px; padding:4px 10px 14px; }
+  nav.side .brand { font-weight:700; font-size:18px; padding:4px 10px 14px; letter-spacing:-.01em; }
+  nav.side .brand .tagline { font-weight:400; font-size:11px; color:var(--muted); letter-spacing:0; margin-top:2px; }
   nav.side .group { font-size:11px; text-transform:uppercase; letter-spacing:.06em;
                     color:var(--muted); padding:14px 10px 4px; }
   nav.side a { display:block; padding:7px 10px; border-radius:8px; color:var(--text);
@@ -72,7 +73,7 @@
 </head>
 <body>
 <nav class="side">
-  <div class="brand">Groww Trader</div>
+  <div class="brand">{{ app_name }}<div class="tagline">{{ app_tagline }}</div></div>
   <a href="/" class="{{ 'active' if page == 'dashboard' }}">Dashboard</a>
   <a href="/watchlists" class="{{ 'active' if page == 'watchlists' }}">Watchlists</a>
   <div class="group">Strategies</div>

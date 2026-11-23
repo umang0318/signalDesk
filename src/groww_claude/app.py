@@ -28,6 +28,10 @@ from .services import DatabaseUnavailable, Services
 from .strategies import all_strategies
 from .web import BLUEPRINTS
 
+# Product name shown in the sidebar and browser tab (package name stays groww_claude).
+APP_NAME = "SignalDesk"
+APP_TAGLINE = "Intraday signals · Backtests · Journal"
+
 log = logging.getLogger(__name__)
 access_log = logging.getLogger("groww_claude.access")
 
@@ -89,6 +93,8 @@ def create_app(
         with contextlib.suppress(DatabaseUnavailable):
             svc.Session  # noqa: B018
         return {
+            "app_name": APP_NAME,
+            "app_tagline": APP_TAGLINE,
             "nav_strategies": all_strategies(),
             "default_source": svc.settings.data_source,
             "sources": SOURCES,
@@ -106,7 +112,8 @@ def main() -> None:
         secrets = [creds.api_key, creds.api_secret]
     configure_logging(settings.logging, secrets)
     log.info(
-        "Starting groww-claude on http://127.0.0.1:%d (data source %s, cache %s, log file %s)",
+        "Starting %s on http://127.0.0.1:%d (data source %s, cache %s, log file %s)",
+        APP_NAME,
         settings.port,
         settings.data_source,
         settings.cache_mode,

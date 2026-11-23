@@ -1,4 +1,6 @@
-# groww-claude
+# SignalDesk (groww-claude)
+
+Intraday signals · Backtests · Journal.
 
 A local, **read-only** trading workbench for a Groww account, built with Flask and the official
 [`growwapi`](https://pypi.org/project/growwapi/) SDK. It never places, modifies or cancels orders.

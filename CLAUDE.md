@@ -1,0 +1,206 @@
+# CLAUDE.md — SignalDesk (groww-claude)
+
+Product name in the UI: **SignalDesk** ("Intraday signals · Backtests · Journal"), set once in
+`app.py` (`APP_NAME`, `APP_TAGLINE`); the package/command stay `groww_claude` / `groww-claude`.
+
+Guidance for Claude (and humans) working on this repo. It describes what the app is, how it
+is built, and the rules it must keep, in enough detail to rebuild it from scratch.
+Umang's original requests are in `prompts` (chronological, in his own words).
+
+## Hard rules
+
+- **Read-only on the broker account.** Never place, modify or cancel orders, and never add
+  code that can. `broker.ReadOnlyGroww` only wraps read calls; a test asserts no order
+  methods exist. Strategies only *alert*; the user trades manually on Groww.
+- **Never print, log or commit secrets.** Credentials live in the git-ignored `keys` file
+  (`API-key: …` / `API-secret: …`) or `GROWW_API_KEY` / `GROWW_API_SECRET` (env or `.env`).
+  Read them only at runtime. `Credentials` has `repr=False`; `logging_setup.RedactSecrets`
+  masks the key, secret and any JWT/Bearer/long token in every log line. A pre-commit hook
+  blocks committing `keys` / `.env`. Don't open/print the `keys` file contents.
+- **Keep the design modular and extensible** (standing instruction). Strategy-specific code
+  lives only in `strategies/`. Generic code (live pages, signals, backtests, charges, web)
+  must never mention a specific strategy or data source. New feature = domain module +
+  blueprint in `web/` (+ template). Prefer registries/hooks over `if name == …`.
+- **Bind the server to 127.0.0.1 only** (private account data).
+- Ask before anything irreversible or outward-facing (installing system software, sending
+  anything outside the machine).
+
+## Stack
+
+- Python 3.12, managed with **uv** (`pyproject.toml`, `uv.lock`, `.python-version`).
+- Flask (app factory + blueprints), Jinja templates, vanilla JS, lightweight-charts 4.1.3
+  from unpkg for candlesticks / equity curve.
+- Official Groww SDK `growwapi` (1.5.x). Auth: approval-type key → `GrowwAPI.get_access_token(
+  api_key, secret=…)` (checksum of secret + timestamp) → `GrowwAPI(token)`. Tokens expire
+  daily; the key must be approved daily in Groww → Trading APIs. Groww also caps token
+  generation at 150/day, so only re-login on a 401 (never on 403).
+- SQLAlchemy 2 + Postgres (`psycopg`) with automatic SQLite fallback; pandas for candles.
+- Dev: ruff (lint + format), pytest, pre-commit (hooks call the project's own ruff via
+  `uv run`), python-dotenv.
+
+## Commands
+
+```bash
+uv sync                                  # install everything (incl. dev tools)
+uv run pre-commit install                # once
+uv run groww-claude                      # serve http://127.0.0.1:5050
+nohup uv run groww-claude > server.log 2>&1 &   # background
+kill $(lsof -ti tcp:5050)                # stop
+uv run pytest -q                         # tests (all must pass)
+uv run ruff check . && uv run ruff format .
+uv run pre-commit run --all-files
+```
+
+Optional Postgres (user installs it; don't install system software without asking):
+`brew install postgresql@17 && brew services start postgresql@17 && /usr/local/opt/postgresql@17/bin/createdb groww`.
+
+## Configuration (`config.toml`, committed, no secrets)
+
+Env vars override: `DATABASE_URL`, `DATA_SOURCE`, `FLASK_PORT`, `GROWW_RATE_LIMIT`,
+`GROWW_CONFIG` (path to another config file). Parsed by `config.load_settings()`.
+
+| Section | Keys (defaults) |
+|---|---|
+| `[database]` | `backend` = `auto` (Postgres if reachable, else SQLite) / `postgres` / `sqlite`; `postgres_url` = `postgresql+psycopg://localhost/groww`; `sqlite_path` = `data/groww.db` |
+| `[app]` | `port` = 5050; `data_source` = `groww` (or `sample`) |
+| `[data]` | `cache_mode` = `incremental` (download only missing candles) / `refresh`; `max_days_per_request` = 30 (Groww max for 5-min) |
+| `[groww]` | `rate_limit_per_second` = 8 (overall cap); `max_retries` = 4; `retry_base_seconds` = 1.0 (backoff 1,2,4,8 s) |
+| `[groww.limits]` | per request type `[per_second, per_minute]`: `auth` [5,30], `live_data` [10,300], `non_trading` [20,500], `historical` [3,100] (historical isn't documented by Groww; conservative) |
+| `[charges]` | Groww intraday equity: `brokerage_pct` 0.1 (max ₹20, min ₹5 per order), `stt_sell_pct` 0.025, `stamp_buy_pct` 0.003, `exchange_nse_pct` 0.00307, `exchange_bse_pct` 0.00375, `sebi_pct` 0.0001, `ipft_nse_pct` 0.0001, `gst_pct` 18 (on brokerage+exchange+SEBI+IPFT) |
+| `[logging]` | `level` INFO; `console` true; `file` `logs/groww-claude.log` (`""` = off); `max_bytes` 5 MB; `backup_count` 5; `format`; `[logging.levels]` per-logger overrides (`werkzeug` WARNING, `groww_claude.access` INFO) |
+
+## Architecture / file map
+
+```
+src/groww_claude/
+  __init__.py          main() entry point (console script `groww-claude`)
+  app.py               create_app(): Services, blueprints, error handlers, request log,
+                       sidebar context; main() configures logging then runs on 127.0.0.1
+  config.py            Credentials (keys file / env), Settings from config.toml
+  logging_setup.py     dictConfig from [logging]; RedactSecrets filter (shared `redactor`)
+  broker.py            ReadOnlyGroww: read-only SDK wrapper, RateLimiter (rolling 1s/60s
+                       windows + pause), per-type limiters (CATEGORY_OF), retry on rate
+                       limit with backoff, re-login once on 401, sanitised BrokerError
+  db.py                Models: Candle, FetchLog, Watchlist(+Item), JournalLeg,
+                       JournalTrade (legacy, migrated), TradeDecision, Alert; make_engine/init_db
+  services.py          Services: broker, lazy DB (Postgres→SQLite fallback, seeding),
+                       settings, store(source) → CandleStore
+  marketdata.py        Bar, CandleSource protocol, GrowwSource, SampleSource (deterministic
+                       synthetic), SOURCES registry (register_source/SourceSpec),
+                       CandleStore (incremental cache, FetchLog per day, resume today from
+                       last bar, FetchStats), trading_days, IST helpers, is_market_open
+  strategies/          base.py (Strategy, Param, Indicator, BUY/SELL/NONE, hooks: size,
+                       square_off, lookback_days), __init__.py (register/all/get, auto-
+                       discovery), sma_cross.py, sma_volume_cross.py
+  signals.py           label_signals(): BUY / SELL (exit of a long opened that day) /
+                       SHORT (sell with nothing open), intraday reset + square-off
+  live.py              scan() for tiles/alerts (today-only state, short-side hiding),
+                       chart_data() (candles, volume, indicator lines, markers)
+  backtest.py          simulate() (long; optional shorts), apply_charges, summarize
+                       (gross/charges/net, by_side, drawdown, equity curve), run_backtest
+  charges.py           ChargeRates, order_charges, round_trip
+  journal.py           JournalLeg validation, FIFO matching → open positions / closed
+                       trades / realised P&L by product, is_open_buy, legacy migration
+  decisions.py         Taken/Not taken: record (upsert/clear), listing, attach_to_tiles
+  alerts.py            Persistent alerts (table `alerts`, UUID id): sync() inserts/closes,
+                       never deletes; for_day() feeds the alerts table; alerted tickers
+                       stay visible
+  watchlist.py         normalise symbols (NSE_/BSE_), CRUD, seed "Default" (imports old
+                       data/watchlist.json)
+  web/                 Blueprints: pages, account, watchlists, strategies (scan, chart,
+                       backtest), decisions, journal; common.py (svc(), ok/fail, parsing)
+  templates/           base.html (sidebar, theme, api(), click-to-sort tables),
+                       dashboard, watchlists, strategy (generic per strategy), backtest,
+                       journal, error; partials _controls (source select, toggles),
+                       _params (strategy params → fields), _chart (candles, volume, markers)
+tests/test_app.py      ~70 tests (fake broker, SQLite tmp DBs, sample data, frozen clock)
+```
+
+All JSON APIs return `{"data": …, "error": …}`. Routes: `/`, `/watchlists`,
+`/strategies/<slug>`, `/backtest`, `/journal`; `/api/profile|funds|holdings|positions`,
+`/api/reconnect`, `/api/watchlists[...]` (+ `/import-account`),
+`/api/strategies/<slug>/scan|chart`, `/api/backtest`, `/api/decisions`, `/api/journal[...]`
+(+ `PUT /<id>`, `POST /<id>/product`).
+
+## Features and their exact behaviour
+
+**Dashboard**: profile, funds/margins (nested sections), holdings, positions (read-only),
+watchlist summary. Groww's Trade API has **no watchlist endpoint**, so watchlists are local
+(DB), with import from holdings/positions or CSV, and manual add.
+
+**Candles & cache**: 5-minute bars, bar `ts` = bar start in IST (naive). Only closed bars are
+stored (`ts + 5 min <= now`). Incremental mode downloads only runs of missing days (never
+re-requests stored days), and for a partly stored day only bars after the last stored one
+(no request if no new bar closed). Sample and Groww data are stored separately (`source`).
+Groww 5-min history: max 30 days per request.
+
+**Strategy: watchlist-sma-cross** (`strategies/sma_cross.py`)
+- SMA(`sma_length`, default 20) of 5-min closes, continuous across days (no daily reset).
+- BUY alert: green candle (close > open) that crosses the SMA (open ≤ SMA, or previous close
+  ≤ previous SMA) and closes above it. SELL alert: red candle crossing down, closing below.
+- No alerts from candles starting before `first_signal_time` (default **09:25**), so a 09:15
+  gap-cross is ignored by design. Square-off `15:20`. Alerts only, no auto-entry.
+- Sizing: floor(`capital` ₹3,00,000 ÷ price) per ticker.
+- `side`: latest alert *of that day*, else price vs SMA. Variant hook: `buy_filter(df)`.
+
+**Strategy: watchlist-sma-volume-cross**: same, plus BUY needs the green candle's volume >
+sum of the previous `volume_lookback` (3) candles (continuing across days). Sells unchanged.
+
+**Live strategy page** (one generic template for every strategy): watchlist + data source +
+strategy params; ticker tiles green BUY / red "SELL (exit)" / dashed SHORT; tile state uses
+only today's calls; SHORT tiles and short-sell alerts hidden unless "Show short-sell calls"
+is ticked (off by default, remembered); latest-session alerts table where a BUY and the
+SELL (exit) after it share one row with gross P&L, estimated Groww charges and net P&L (open
+buys valued at the last price; `live.pair_alerts`). Alerts are saved in the `alerts` table
+(UUID primary key, not shown in the UI) and **never deleted**: an exit updates the same row
+(shown greyed out once complete), short-sell calls become separate rows only when "Show
+short-sell calls" is ticked, and a ticker with a buy alert that day stays on the page even if
+it later moves to the short-sell side; desktop notifications;
+click tile → candle chart with SMA + markers; Taken / Not taken buttons per tile (saved in
+`trade_decisions`, per strategy+ticker+day+signal time, click again to clear); auto-refresh
+box (minutes, min 1, "Never" option, default 5, per page, aligned to interval boundaries +8s,
+only 09:15–15:35 IST weekdays).
+
+**Backtest page**: any strategy, watchlist or typed symbols, date range (≤120 days), data
+source, strategy params. Long trades: enter at BUY candle close, exit at SELL candle close
+or square-off. "Include short-sell calls" (off by default): a SELL with nothing open opens a
+short, covered at next BUY (which also opens a long) or square-off; a SELL that closes a long
+never opens a short. "Include Groww charges" (on by default). Shows net/gross/charges with
+breakdown, long vs short table, win rate, profit factor, drawdown, equity curve, per-ticker
+table, per-ticker 5-min chart with SMA and entry/exit markers (B/S, SS/C), trade lists,
+data stats (API requests vs cached days). Charges on shorts: sell leg = entry.
+
+**Trade journal**: independent BUY and SELL entries (date, time, ticker, qty, price, product
+INTRADAY/MTF/DELIVERY, strategy, notes). FIFO matching per symbol → open positions (avg
+price, products), closed trades (days held, P&L), realised P&L by product. Edit any entry,
+delete, "Record sell" prefill. Convert to MTF only for buys with quantity still open
+(button disabled otherwise; server also rejects).
+
+**All tables** are click-to-sort (numeric aware, ▲/▼, survives re-render) via `base.html`.
+
+**Logging**: every module uses `logging.getLogger(__name__)`. INFO logs startup, DB choice,
+logins, downloads, scan/backtest summaries, every `/api` request with timing
+(`groww_claude.access`), journal/watchlist/decision changes, retries and errors (with
+traceback for unhandled ones). DEBUG adds each Groww call with timing.
+
+## How to extend
+
+- **Strategy**: new file in `strategies/`, subclass `Strategy`, `@register`, set `slug`,
+  `name`, `description`, `params` (Param list → form fields), `indicators`, implement
+  `compute(bars)` returning `signal` (+1/−1/0) and `side`; optionally override
+  `lookback_days`, `size`, `square_off`. It appears everywhere automatically. Full example in
+  README "Adding a strategy". Subclass an existing strategy for variants.
+- **Data source**: implement `fetch(symbol, start, end) -> list[Bar]` with `name` and
+  `max_days_per_request`; `register_source(SourceSpec(name, label, factory, uses_api))`.
+- **Feature/page**: domain module (testable without Flask) + `web/<feature>.py` blueprint
+  listed in `web/__init__.py` + template (use `_controls.html` macros).
+
+## Conventions
+
+- Tests for every behaviour change; keep `uv run pytest`, ruff and pre-commit clean.
+- Line length 100, ruff rules E,F,I,B,UP,SIM.
+- Times are IST; market 09:15–15:30 weekdays; holidays simply return no candles.
+- UI copy is plain English; amounts in ₹ with Indian grouping.
+- After code changes, restart the server (templates are cached when debug is off).
+- When checking UI changes that write data, use a throwaway instance
+  (`DATABASE_URL=sqlite:///… FLASK_PORT=5099 uv run groww-claude`) rather than the real DB.

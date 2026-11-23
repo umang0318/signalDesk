@@ -1,9 +1,15 @@
+Umang's inputs for this project, in order (times IST). Wording kept as written.
+See CLAUDE.md for how each one was implemented.
+
+=== 1. 2026-11-22 19:30 — Initial setup ===
 I want to setup a python + flask environment, uv as package manager where I want to build a trading system for myself. I have created a folder with the name groww-claude at location /Users/umangvarshney/stock-market/groww-claude, put all the project files inside that.
 I will be using Groww as my broker and will be using its api to connect to my account. I will be using groww api-key and secret key. I have created a file /Users/umangvarshney/stock-market/groww-claude/keys which have my API-key and API-secret inside the /Users/umangvarshney/stock-market/groww-claude folder.
 Can you please set it up with all the required development tools and create a web page which can connect with my groww account and show the profile details, funds,watchlist etc
 
+=== 2. 2026-11-22 19:36 ===
+add a readme.md file to start and stop this server
 
-
+=== 3. 2026-11-22 22:00 — SMA cross strategy, backtester, journal ===
 I want to build a watchlist-sma-cross on 5 min candel, cash strategy to intraday trade it during market hours and a backtester + trade-viewer web app. Build an app that can run on an intraday watchlist-sma-cross on selected wathclist comprising of multiple tickers.
 
 Create a webpage where I can see the results of the strategy using 5-minute historical data which can be downloaded from Groww API.
@@ -27,3 +33,83 @@ Data: Get the data using Groww APIs and store them into postgres database. If po
 Other things
     Extend the flask app with side panel showing each strategy and each strategy must be having a independent page
     Add seperate page for back testing where onboarded strategy can be and backtested on the data. for backtest data will be feteched from Grow API
+
+=== 4. 2026-11-22 22:02 — Plan approval ===
+go
+(Defaults approved: SMA 20 candles; signals only from the 09:25 candle; backtest enters at
+the signal candle close and exits at the sell signal or 15:20; ₹3,00,000 per ticker;
+install Postgres with Homebrew.)
+
+=== 5. 2026-11-22 22:23 ===
+in case postgres is not present give an option in a config file to use sqllite
+
+=== 6. 2026-11-22 22:26 ===
+watchlist should be fetched from Grow API
+
+=== 7. 2026-11-22 22:58 ===
+while backtest add ticker details where it will show 5 min candel stick with sma and where the entry is done and where exit is done
+
+=== 8. 2026-11-22 23:04 ===
+which running a stategy ensure rate limit of 8/sec and make it configurable
+
+=== 9. 2026-11-22 23:09 ===
+On backtest page consider charges as well
+
+=== 10. 2026-11-22 23:14 ===
+enable sorting in all tables on all pages
+
+=== 11. 2026-11-22 23:17 ===
+still I am seeing NSE_SBIN: Groww API error (GrowwAPIException): Rate limit has breached for your request. Please try again later.
+
+=== 12. 2026-11-22 23:33 ===
+extend same strategy with volume data as well. on give buy signal. when volume of green candel is greater than sum of previous three candels. add this as independent strategy as "Watchlist SMA-Volume cross"
+
+=== 13. 2026-11-22 23:40 ===
+In both the strategies show short sell calls but don't consider short sells. I am not going to do short sell. Make this as optional as a checkbox on strategies fpages
+
+=== 14. 2026-11-22 23:46 ===
+In backtest also add short-sell call checkbox and ones selected only then show in backtest and consider in calculating summary
+
+=== 15. 2026-11-22 23:52 ===
+make api calls configurable such tha for a ticker only data that is not present is downloaded
+
+=== 16. 2026-11-22 23:58 ===
+on each strategy page give a dynamic box for auto refresh interval values minimum 1 min, maximum neve
+
+=== 17. 2026-11-23 09:03 ===
+src/groww_claude/marketdata.py:86:8: UP038 Use `X | Y` in `isinstance` call instead of `(X, Y)`
+   |
+85 | def _parse_ts(raw) -> datetime:
+86 |     if isinstance(raw, (int, float)):
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ UP038
+87 |         secs = raw / 1000 if raw > 1e12 else raw
+88 |         return datetime.fromtimestamp(secs, IST).replace(tzinfo=None)
+   |
+   = help: Convert to `X | Y`
+
+Found 1 error.
+No fixes available (1 hidden fix can be enabled with the `--unsafe-fixes` option).
+
+=== 18. 2026-11-23 09:07 ===
+In both the strategies Tickers in ticker section are not hidden when Show short-sell calls is unchecked
+
+=== 19. 2026-11-23 09:25 ===
+in trading journal take buy and sell independently and also give edit option if the positions converted to mtf
+
+=== 20. 2026-11-23 09:49 ===
+on journal page if the sale is reorded then disable MTF conversion button for it
+
+=== 21. 2026-11-23 10:04 ===
+why coforge and tcs didn't qualified
+
+=== 22. 2026-11-23 10:23 ===
+on strategies pages on each ticker add a button to save in database independent table whether the trade for that ticker is taken or not.
+
+=== 23. 2026-11-23 10:30 ===
+Ensure design is modular and extensible
+
+=== 24. 2026-11-23 10:44 ===
+add proper logging with configurable logging module
+
+=== 25. 2026-11-23 10:58 ===
+add claude.md in the repo to ensue it can be re-built and specify all required details. also add my inputs in prompts

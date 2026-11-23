@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import date, datetime
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    Uuid,
     create_engine,
     event,
 )
@@ -130,6 +132,34 @@ class TradeDecision(Base):
     price: Mapped[float | None] = mapped_column(Float, nullable=True)
     taken: Mapped[bool] = mapped_column()
     decided_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+class Alert(Base):
+    """A strategy alert, kept permanently (never deleted). One row per buy (updated in
+    place when its sell/exit arrives) or per short-sell call. `id` is a UUID that the UI
+    never shows."""
+
+    __tablename__ = "alerts"
+    __table_args__ = (
+        UniqueConstraint("strategy", "source", "symbol", "trade_date", "kind", "open_time"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    strategy: Mapped[str] = mapped_column(String(60))
+    source: Mapped[str] = mapped_column(String(16))  # groww / sample, kept apart
+    symbol: Mapped[str] = mapped_column(String(40))
+    trade_date: Mapped[date] = mapped_column(Date)
+    kind: Mapped[str] = mapped_column(String(5))  # LONG (buy, then exit) or SHORT (info)
+    open_time: Mapped[str] = mapped_column(String(5))  # HH:MM of the buy / short call
+    open_price: Mapped[float] = mapped_column(Float)
+    quantity: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(8))  # open / closed / info
+    exit_time: Mapped[str | None] = mapped_column(String(5), nullable=True)
+    exit_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    gross_pnl: Mapped[float | None] = mapped_column(Float, nullable=True)
+    charges: Mapped[float | None] = mapped_column(Float, nullable=True)
+    net_pnl: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+    updated_at: Mapped[datetime] = mapped_column(DateTime)
 
 
 def make_engine(url: str) -> Engine:

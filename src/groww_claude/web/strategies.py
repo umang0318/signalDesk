@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, timedelta
 
 from flask import Blueprint, request
 
+from .. import alerts as alert_store
 from .. import decisions
 from .. import watchlist as wl
 from ..backtest import run_backtest
@@ -36,9 +37,48 @@ def strategy_scan(slug: str):
         strat = strategy_from(slug, request.args.to_dict())
         src = source_from(request.args.get("source"))
         symbols = symbols_for_watchlist(request.args.get("watchlist"))
-        data = scan(services.store(src), strat, symbols, flag(request.args.get("show_shorts")))
+        data = scan(
+            services.store(src),
+            strat,
+            symbols,
+            flag(request.args.get("show_shorts")),
+            rates=services.settings.charges,
+        )
     except KNOWN_ERRORS as exc:
         return fail(str(exc))
+    shorts = flag(request.args.get("show_shorts"))
+    if data["as_of"]:
+        day = date.fromisoformat(data["as_of"])
+        with services.Session.begin() as s:
+            # Save new/updated alerts; they're never deleted.
+            alert_store.sync(
+                s,
+                strategy=slug,
+                source=src,
+                day=day,
+                computed=data["alerts"],
+                include_shorts=shorts,
+                now=services.clock(),
+            )
+            # A ticker that had a buy alert today stays on the page even if it has since
+            # moved to the short-sell side.
+            alerted = alert_store.symbols_with_long_alerts(s, strategy=slug, source=src, day=day)
+            for tile in data["hidden_tiles"]:
+                if tile["symbol"] in alerted:
+                    tile["side"] = "SELL" if alerted[tile["symbol"]] == "closed" else "BUY"
+                    data["tiles"].append(tile)
+                    data["hidden_short"].remove(tile["symbol"])
+            last_prices = {t["symbol"]: t["close"] for t in data["tiles"] + data["hidden_tiles"]}
+            data["alerts"] = alert_store.for_day(
+                s,
+                strategy=slug,
+                source=src,
+                day=day,
+                include_shorts=shorts,
+                last_prices=last_prices,
+                rates=services.settings.charges,
+            )
+    data.pop("hidden_tiles", None)
     with services.Session() as s:
         decisions.attach_to_tiles(s, slug, data)
     now = services.clock()

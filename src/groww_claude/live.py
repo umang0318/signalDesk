@@ -9,6 +9,7 @@ import logging
 import time as _time
 from datetime import date, timedelta
 
+from .charges import ChargeRates, round_trip
 from .marketdata import CandleStore
 from .signals import label_signals
 from .strategies import Strategy
@@ -21,15 +22,80 @@ def _warm_start(strategy: Strategy, start: date) -> date:
     return start - timedelta(days=strategy.lookback_days() * 7 // 5 + 4)
 
 
+def pair_alerts(
+    symbol: str, events: list[dict], last_price: float, rates: ChargeRates | None
+) -> list[dict]:
+    """Turn one ticker's events for the day into alert rows. A BUY and the SELL (exit)
+    that follows it become one row with gross P&L, estimated charges and net P&L.
+    A BUY not yet exited is "open", valued at the last price. SHORT calls stay separate.
+    Extra BUY calls while a buy is already open don't start a new row."""
+    rows: list[dict] = []
+    open_row: dict | None = None
+
+    def settle(row: dict, exit_price: float) -> None:
+        qty, buy = row["quantity"], row["buy_price"]
+        gross = round((exit_price - buy) * qty, 2)
+        charges = round_trip(rates, symbol, qty, buy, exit_price)["total"] if rates else 0.0
+        row.update(gross_pnl=gross, charges=round(charges, 2), net_pnl=round(gross - charges, 2))
+
+    for ev in events:
+        if ev["signal"] == "BUY" and open_row is None:
+            open_row = {
+                "symbol": symbol,
+                "signal": "BUY",
+                "status": "open",
+                "time": ev["time"],
+                "buy_time": ev["time"],
+                "buy_price": ev["price"],
+                "quantity": ev["quantity"],
+                "price": ev["price"],
+                "exit_time": None,
+                "exit_price": None,
+            }
+            rows.append(open_row)
+        elif ev["signal"] == "SELL" and open_row is not None:
+            open_row.update(
+                signal="EXIT",
+                status="closed",
+                time=ev["time"],
+                exit_time=ev["time"],
+                exit_price=ev["price"],
+                price=ev["price"],
+            )
+            settle(open_row, ev["price"])
+            open_row = None
+        elif ev["signal"] == "SHORT":
+            rows.append(
+                {
+                    "symbol": symbol,
+                    "signal": "SHORT",
+                    "status": "info",
+                    "time": ev["time"],
+                    "price": ev["price"],
+                    "quantity": ev["quantity"],
+                }
+            )
+    if open_row is not None and open_row["quantity"]:
+        # Not exited yet: what it would be worth at the last price (charges estimated
+        # as if sold now).
+        settle(open_row, last_price)
+        open_row["last_price"] = last_price
+    return rows
+
+
 def scan(
-    store: CandleStore, strategy: Strategy, symbols: list[str], show_shorts: bool = False
+    store: CandleStore,
+    strategy: Strategy,
+    symbols: list[str],
+    show_shorts: bool = False,
+    rates: ChargeRates | None = None,
 ) -> dict:
     """Latest state of every ticker for a live strategy page. Short-sell calls are only
     included when `show_shorts` is on; they never imply a position."""
     today = store.clock().date()
     started = _time.monotonic()
     start = _warm_start(strategy, today)
-    tiles, alerts, errors, hidden = [], [], {}, []
+    tiles, alerts, events, errors, hidden, hidden_tiles = [], [], [], {}, [], []
     latest_day: date | None = None
     for sym in symbols:
         try:
@@ -48,16 +114,18 @@ def scan(
         latest_day = max(latest_day or day, day)
         wanted = df["label"].isin(["BUY", "SELL", "SHORT"] if show_shorts else ["BUY", "SELL"])
         todays = df[(df.index.date == day) & wanted]
-        for ts, row in todays.iterrows():
-            alerts.append(
-                {
-                    "symbol": sym,
-                    "time": ts.isoformat(sep=" ", timespec="minutes"),
-                    "signal": row["label"],
-                    "price": round(float(row["close"]), 2),
-                    "quantity": strategy.size(float(row["close"])),
-                }
-            )
+        sym_events = [
+            {
+                "symbol": sym,
+                "time": ts.isoformat(sep=" ", timespec="minutes"),
+                "signal": row["label"],
+                "price": round(float(row["close"]), 2),
+                "quantity": strategy.size(float(row["close"])),
+            }
+            for ts, row in todays.iterrows()
+        ]
+        events.extend(sym_events)
+        alerts.extend(pair_alerts(sym, sym_events, round(float(last["close"]), 2), rates))
         extra = {
             ind.column: (
                 None if df[ind.column].isna().iloc[-1] else round(float(df[ind.column].iloc[-1]), 2)
@@ -73,20 +141,20 @@ def scan(
         labelled = df.loc[(df["label"] != "") & (df.index.date == day), "label"]
         fallback = "BUY" if int(last["side"]) > 0 else "SHORT"
         state = labelled.iloc[-1] if len(labelled) else fallback
+        tile = {
+            "symbol": sym,
+            "side": state,
+            "close": round(float(last["close"]), 2),
+            "bar_time": last_ts.isoformat(sep=" ", timespec="minutes"),
+            "quantity": strategy.size(float(last["close"])),
+            "indicators": extra,
+            "last_signal": next((e for e in reversed(events) if e["symbol"] == sym), None),
+        }
         if state == "SHORT" and not show_shorts:
             hidden.append(sym)
+            hidden_tiles.append(tile)
             continue
-        tiles.append(
-            {
-                "symbol": sym,
-                "side": state,
-                "close": round(float(last["close"]), 2),
-                "bar_time": last_ts.isoformat(sep=" ", timespec="minutes"),
-                "quantity": strategy.size(float(last["close"])),
-                "indicators": extra,
-                "last_signal": next((a for a in reversed(alerts) if a["symbol"] == sym), None),
-            }
-        )
+        tiles.append(tile)
     alerts.sort(key=lambda a: a["time"], reverse=True)
     for sym, err in errors.items():
         log.warning("Scan %s: %s skipped: %s", strategy.slug, sym, err)
@@ -104,6 +172,7 @@ def scan(
         "data_stats": store.stats.as_dict(),
         "tiles": tiles,
         "hidden_short": hidden,
+        "hidden_tiles": hidden_tiles,
         "alerts": alerts,
         "errors": errors,
         "as_of": latest_day.isoformat() if latest_day else None,
@@ -130,6 +199,11 @@ def chart_data(
         {"time": epoch(ts), "open": r.open, "high": r.high, "low": r.low, "close": r.close}
         for ts, r in df.iterrows()
     ]
+    # Volume bars, coloured like their candle (up = close >= open).
+    volume = [
+        {"time": epoch(ts), "value": float(r.volume or 0), "up": bool(r.close >= r.open)}
+        for ts, r in df.iterrows()
+    ]
     lines = {
         ind.column: {
             "label": ind.label,
@@ -144,4 +218,4 @@ def chart_data(
     }
     keep = {"BUY", "SELL", "SHORT"} if show_shorts else {"BUY", "SELL"}
     markers = [{"time": epoch(ts), "signal": lab} for ts, lab in df["label"].items() if lab in keep]
-    return {"candles": candles, "lines": lines, "markers": markers}
+    return {"candles": candles, "volume": volume, "lines": lines, "markers": markers}

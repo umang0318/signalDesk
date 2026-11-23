@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% import "_controls.html" as ui with context %}
-{% block title %}{{ strategy.name }} · Groww Trader{% endblock %}
+{% block title %}{{ strategy.name }} · {{ app_name }}{% endblock %}
 {% block head %}
 <style>
   .tiles { display:grid; gap:10px; grid-template-columns:repeat(auto-fill, minmax(180px, 1fr)); }
@@ -14,6 +14,11 @@
   .tile.BUY .side { color:var(--good); } .tile.SELL .side, .tile.SHORT .side { color:var(--bad); }
   .tile .meta { font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
   .tile.selected { outline:2px solid var(--accent); }
+  /* Completed buy -> sell alerts are greyed out. */
+  /* Completed buy -> sell rows: grey row, but BUY/profit stay green and SELL/loss red. */
+  #alerts tr.done td { color:var(--muted); background:color-mix(in srgb, var(--muted) 10%, transparent); }
+  #alerts tr.done .pos { color:var(--good); }
+  #alerts tr.done .neg { color:var(--bad); }
   .tile .decide { display:flex; gap:6px; margin-top:8px; }
   .tile .decide button { font-size:12px; padding:2px 8px; background:var(--card); }
   .tile .decide button.on.yes { background:var(--good); border-color:var(--good); color:#fff; }
@@ -108,14 +113,30 @@ async function runScan() {
     </div>`;}).join("") || (nHidden ? '<span class="muted">All tickers are on the short-sell side. Tick "Show short-sell calls" to see them.</span>' : '<span class="muted">This watchlist is empty.</span>');
   $("#errors").innerHTML = Object.entries(data.errors).map(([s, e]) => `${esc(s)}: ${esc(e)}`).join("<br>");
   $("#alerts").className = "";
+  const t = (s) => s ? esc(s.slice(11)) : "";
+  const money = (v) => v == null ? "" : `<span class="${pnlCls(v)}">${fmt(v)}</span>`;
   $("#alerts").innerHTML = data.alerts.length ? `<div class="table-wrap"><table><thead><tr><th>Time</th><th class="l">Ticker</th>
-    <th class="l">Signal</th><th>Price</th><th>Qty</th></tr></thead><tbody>${data.alerts.map(a => `<tr><td>${esc(a.time.slice(11))}</td>
-    <td class="l">${esc(a.symbol)}</td><td class="l ${a.signal === "BUY" ? "pos" : "neg"}">${a.signal === "SHORT" ? "SHORT (info only)" : a.signal === "SELL" ? "SELL (exit)" : a.signal}</td>
-    <td>${esc(fmt(a.price))}</td><td>${a.quantity}</td></tr>`).join("")}</tbody></table></div>`
+    <th class="l">Signal</th><th>Buy</th><th>Exit</th><th>Qty</th><th>Gross P&L ₹</th><th>Est. charges ₹</th><th>Net P&L ₹</th></tr></thead><tbody>
+    ${data.alerts.map(a => a.signal === "SHORT" ? `<tr><td>${t(a.time)}</td><td class="l">${esc(a.symbol)}</td>
+        <td class="l neg">SHORT (info only)</td><td></td><td>${fmt(a.price)}</td><td>${a.quantity}</td><td></td><td></td><td></td></tr>`
+      : `<tr class="${a.status === "closed" ? "done" : ""}"><td>${t(a.time)}</td><td class="l">${esc(a.symbol)}</td>
+        <td class="l">${a.status === "closed" ? '<span class="pos">BUY</span> → <span class="neg">SELL (exit)</span>' : '<span class="pos">BUY (open)</span>'}</td>
+        <td>${fmt(a.buy_price)} <span class="muted">${t(a.buy_time)}</span></td>
+        <td>${a.status === "closed" ? `${fmt(a.exit_price)} <span class="muted">${t(a.exit_time)}</span>`
+             : `<span class="muted" title="Not exited yet: P&L is at the last price">now ${fmt(a.last_price)}</span>`}</td>
+        <td>${a.quantity}</td><td>${money(a.gross_pnl)}</td><td class="muted">${a.charges == null ? "" : fmt(a.charges)}</td>
+        <td>${money(a.net_pnl)}${a.status === "open" ? ' <span class="muted">(unrealised)</span>' : ""}</td></tr>`).join("")}
+    </tbody></table></div>
+    <p class="muted" style="font-size:12px;margin:8px 0 0">Alerts are saved and never removed. A buy and the sell (exit) that follows it
+      share one row, greyed out once complete. Charges are Groww's intraday charges from config.toml; open buys are valued at the latest price.</p>`
     : '<span class="muted">No alerts on the latest session.</span>';
   for (const a of data.alerts) {
     const key = `${a.symbol}|${a.time}|${a.signal}`;
-    if (!seen.has(key) && !firstScan) toast(`${a.signal} ${a.symbol} @ ₹${fmt(a.price)} (${a.time.slice(11)}), qty ${a.quantity}`);
+    if (!seen.has(key) && !firstScan) {
+      if (a.signal === "EXIT") toast(`SELL (exit) ${a.symbol} @ ₹${fmt(a.exit_price)} (${t(a.exit_time)}): bought ₹${fmt(a.buy_price)}, net P&L ₹${fmt(a.net_pnl)} after ~₹${fmt(a.charges)} charges`);
+      else if (a.signal === "BUY") toast(`BUY ${a.symbol} @ ₹${fmt(a.buy_price)} (${t(a.buy_time)}), qty ${a.quantity}`);
+      else toast(`SHORT call ${a.symbol} @ ₹${fmt(a.price)} (${t(a.time)}), info only`);
+    }
     seen.add(key);
   }
   firstScan = false;
