@@ -176,6 +176,11 @@ src/groww_claude/
   strategies/        Strategy plug-ins. base.py = interface, __init__.py = registry
     sma_cross.py         watchlist-sma-cross
     sma_volume_cross.py  watchlist-sma-volume-cross (extends sma_cross via buy_filter())
+    vwap_reins.py        vwap-reins (built from the intraday toolkit below)
+    intraday/            reusable pieces: indicators (VWAP, EMA, opening range, relative
+                         volume, turnover), entries (pluggable registry), exits (target /
+                         stop / square-off walker), risk (per-trade sizing, per-stock caps)
+  portfolio.py       Rules across tickers (daily loss cap), used by backtests and live scans
   marketdata.py      Candle sources (registry) + database cache (incremental downloads)
   broker.py          Read-only Groww client: rate limits per request type, retries
   signals.py         Labels raw signals as BUY / SELL (exit) / SHORT, same for all strategies
@@ -235,7 +240,13 @@ class MyStrategy(Strategy):
    dropdown with its params, and in the journal's strategy list. No other file changes.
 
 Useful hooks on `Strategy`: `size(price)` (default: `capital` ÷ price),
-`square_off()` (default: the `square_off_time` param or 15:20), `lookback_days()`.
+`square_off()` (default: the `square_off_time` param or 15:20), `lookback_days()`,
+`reference_symbols()` / `use_references()` (load e.g. an index for a market filter),
+`daily_loss_cap()` (₹ across all tickers, applied by `portfolio.py`). `compute()` may also
+return `quantity` (on BUY bars), `exit_price` and `exit_reason` (on SELL bars) to size
+entries and price stop/target exits; backtests and live alerts use them when present.
+Params can be `kind="choice"` (a dropdown), and `config.toml` `[strategies."<slug>"]`
+sets default values for any strategy's params.
 To build a variant of an existing strategy, subclass it, as `sma_volume_cross.py` does.
 
 ### Adding a data source
@@ -272,6 +283,38 @@ Same rules as watchlist-sma-cross, plus one filter on buys: the green candle's v
 be greater than the combined volume of the previous 3 candles (configurable as
 "Volume vs previous N candles"). Sell alerts are unchanged. It lives in
 `strategies/sma_volume_cross.py` and reuses the SMA cross code through its `buy_filter()` hook.
+
+## VWAP Reins
+
+Long-only intraday (`strategies/vwap_reins.py`). Alerts only: you trade manually, intraday
+only, never converted to delivery.
+
+1. **Universe:** watchlist tickers with average daily turnover ≥ ₹25 crore (last 10 days)
+   and relative volume ≥ 1.2x (today's volume so far vs the same time on the last 10 days).
+   Set either threshold to 0 to switch it off.
+2. **Market filter:** longs only while the index (`NSE_NIFTY` by default) is above its
+   session VWAP or its 20-EMA on 5-minute bars (also: VWAP only, EMA only, both, off).
+   Indices have no volume, so their "VWAP" is the running average of the typical price.
+   No index data = no entries.
+3. **Entry** (pick in the "Entry" dropdown, default from config.toml):
+   - *VWAP pullback* (default): price was above a rising VWAP, a candle's low came within
+     10 bp of VWAP (or below) in the last 3 candles without closing below it, then a green
+     candle closes above VWAP and above the previous candle's high. Buy at that close.
+   - *Opening-range break + volume*: first close above the first 15 minutes' high, on a
+     green candle with volume ≥ 1.5x the average of the previous 10 candles.
+   Entries only between 09:30 and 14:45.
+4. **Exit:** target 20 bp (15–25 bp is the plan); stop at the pullback low (or VWAP, or the
+   tighter of the two), moved up to at most 25 bp below the entry; forced square-off at
+   15:15 (close of the 15:10 candle). If a candle hits both stop and target, the stop is
+   assumed; a gap past a level fills at the open.
+5. **Risk:** quantity = per-trade loss limit (₹1,000) ÷ (entry − stop), capped by the max
+   position per stock (₹3,00,000); at most 2 entries per stock per day; no re-entry in a
+   stock after a losing trade that day (optional); one position per stock, never added to;
+   daily loss cap (₹3,000) across all tickers: after closed trades lose that much, later buy
+   calls that day are suppressed (shown as a note on the live page, counted in backtests).
+
+To add another entry: subclass `EntrySignal` in `strategies/intraday/entries.py` and
+decorate it with `@register_entry`; it appears in the dropdown automatically.
 
 ## Backtest charges
 

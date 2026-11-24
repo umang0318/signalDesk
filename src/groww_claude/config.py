@@ -101,6 +101,8 @@ class Settings:
     logging: LoggingSettings = field(default_factory=LoggingSettings)
     max_days_per_request: int = 30
     charges: ChargeRates = field(default_factory=ChargeRates)
+    # [strategies.<slug>] tables: default values for that strategy's params.
+    strategy_defaults: dict[str, dict] = field(default_factory=dict)
 
     @property
     def sqlite_url(self) -> str:
@@ -167,4 +169,9 @@ def load_settings(path: Path | None = None) -> Settings:
         logging=LoggingSettings.from_dict(raw.get("logging", {}), PROJECT_ROOT),
         max_days_per_request=max_days,
         charges=ChargeRates.from_dict(raw.get("charges", {})),
+        strategy_defaults={
+            str(slug): dict(vals)
+            for slug, vals in (raw.get("strategies") or {}).items()
+            if isinstance(vals, dict)
+        },
     )

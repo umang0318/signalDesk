@@ -87,6 +87,10 @@ def create_app(
             return jsonify({"data": None, "error": str(exc)}), 503
         return render_template("error.html", message=str(exc)), 503
 
+    def param_default(strategy, param):
+        """A param's form value: config.toml [strategies.<slug>] override, else default."""
+        return svc.settings.strategy_defaults.get(strategy.slug, {}).get(param.name, param.default)
+
     @app.context_processor
     def layout_context():
         # Connect early so the sidebar can show which database is in use.
@@ -99,6 +103,7 @@ def create_app(
             "default_source": svc.settings.data_source,
             "sources": SOURCES,
             "db_label": svc.db_label,
+            "param_default": param_default,
         }
 
     return app

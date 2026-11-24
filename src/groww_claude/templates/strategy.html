@@ -62,6 +62,7 @@
   <section class="wide" id="chart-card" hidden>
     <h2><span id="chart-title"></span></h2>
     <div id="chart"></div>
+    <div id="chart-legend" class="muted" style="font-size:12px;margin-top:8px"></div>
   </section>
   <section class="wide">
     <h2>Alerts on the latest session</h2>
@@ -85,6 +86,27 @@ function toast(text) {
   if (window.Notification && Notification.permission === "granted") new Notification("Strategy alert", {body: text});
 }
 
+// Stop/target of an open buy, or why the last exit happened (strategies that price exits).
+function levels(e) {
+  if (!e) return "";
+  if (e.signal === "BUY" && e.stop != null) return `<div class="meta">Stop <b>${esc(fmt(e.stop))}</b> · Target <b>${esc(fmt(e.target))}</b></div>`;
+  if (e.signal === "SELL" && e.exit_reason) return `<div class="meta">Exit: ${esc(e.exit_reason)}</div>`;
+  return "";
+}
+
+// One line per trade under the chart: where to buy and where to sell.
+function tradeLegend(trades) {
+  if (!trades.length) return "No buy calls in this period.";
+  const hm = (e) => new Date(e * 1000).toISOString().slice(5, 16).replace("T", " ");
+  return trades.slice(-6).reverse().map(t => t.open
+    ? `<div><b class="pos">Open buy</b> ${hm(t.entry_time)} at ₹${fmt(t.entry_price)} · sell at `
+      + (t.target != null ? `<b class="pos">₹${fmt(t.target)}</b> (target) or <b class="neg">₹${fmt(t.stop)}</b> (stop), ` : "the next sell call, ")
+      + `or at square-off</div>`
+    : `<div>Buy ${hm(t.entry_time)} at ₹${fmt(t.entry_price)} → sell ${hm(t.exit_time)} at ₹${fmt(t.exit_price)} `
+      + `<span class="${t.exit_price >= t.entry_price ? "pos" : "neg"}">(${esc(t.reason)})</span></div>`).join("")
+    + '<div style="margin-top:4px">Blue line: buy price · green dashed: target · red dashed: stop.</div>';
+}
+
 async function runScan() {
   $("#scan").disabled = true;
   const {data, error} = await api(`/api/strategies/${SLUG}/scan?${params()}`);
@@ -104,14 +126,16 @@ async function runScan() {
     return `<div role="button" tabindex="0" class="tile ${t.side} ${t.symbol === selected ? "selected" : ""}" data-sym="${esc(t.symbol)}">
       <div class="sym">${esc(t.symbol.replace(/^NSE_/, ""))}<span class="side">${t.side === "SELL" ? "SELL (exit)" : t.side}</span></div>
       <div class="meta">₹${esc(fmt(t.close))} · ${ind}</div>
-      <div class="meta">Qty for capital: <b>${t.quantity}</b></div>
+      <div class="meta">Qty: <b>${t.quantity}</b></div>
       <div class="meta">Last bar ${esc(t.bar_time.slice(11))}${t.last_signal ? ` · ${t.last_signal.signal} @ ${t.last_signal.time.slice(11)}` : ""}</div>
+      ${levels(t.last_signal)}${t.note ? `<div class="meta neg">${esc(t.note)}</div>` : ""}
       <div class="decide" title="Record whether you took the trade for ${esc(what)}">
         <button type="button" data-taken="1" class="${t.taken === true ? "on yes" : ""}">${t.taken === true ? "✓ " : ""}Taken</button>
         <button type="button" data-taken="0" class="${t.taken === false ? "on no" : ""}">${t.taken === false ? "✗ " : ""}Not taken</button>
       </div>
     </div>`;}).join("") || (nHidden ? '<span class="muted">All tickers are on the short-sell side. Tick "Show short-sell calls" to see them.</span>' : '<span class="muted">This watchlist is empty.</span>');
-  $("#errors").innerHTML = Object.entries(data.errors).map(([s, e]) => `${esc(s)}: ${esc(e)}`).join("<br>");
+  $("#errors").innerHTML = Object.entries(data.errors).map(([s, e]) => `${esc(s)}: ${esc(e)}`).join("<br>")
+    + (data.notes || []).map(n => `<div class="muted">${esc(n)}</div>`).join("");
   $("#alerts").className = "";
   const t = (s) => s ? esc(s.slice(11)) : "";
   const money = (v) => v == null ? "" : `<span class="${pnlCls(v)}">${fmt(v)}</span>`;
@@ -152,6 +176,7 @@ async function loadChart(sym) {
   const {data, error} = await api(`/api/strategies/${SLUG}/chart?${p}`);
   if (error) { $("#chart").textContent = error; return; }
   renderPriceChart($("#chart"), data);
+  $("#chart-legend").innerHTML = tradeLegend(data.trades || []);
 }
 
 const REFRESH_KEY = `refresh:${SLUG}`;

@@ -29,8 +29,31 @@ function renderPriceChart(el, data, extraMarkers=[]) {
   }
   const STYLE = {BUY: ["belowBar", "#0f9d6b", "arrowUp", "BUY"], SELL: ["aboveBar", "#d64545", "arrowDown", "SELL"],
                  SHORT: ["aboveBar", "#9b59b6", "circle", "SHORT"]};
+  const px = (v) => Number(v).toLocaleString("en-IN", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  // Markers say where: "BUY ₹101.80", "SELL ₹102.00 (target)".
   const markers = (data.markers || []).map(m => { const [position, color, shape, text] = STYLE[m.signal] || STYLE.SELL;
-    return {time: m.time, position, color, shape, text}; });
+    const label = m.price == null ? text : `${text} ₹${px(m.price)}${m.reason ? ` (${m.reason})` : ""}`;
+    return {time: m.time, position, color, shape, text: label}; });
+  // Each trade: a line at the buy price from entry to exit, plus its stop (red) and target
+  // (green) when the strategy gives them. An open trade also gets labelled price lines.
+  const lastTime = data.candles.length ? data.candles[data.candles.length - 1].time : null;
+  const seg = (color, style, from, to, value) => chart.addLineSeries({color, lineWidth: 2, lineStyle: style,
+    priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false})
+    .setData(from === to ? [{time: from, value}] : [{time: from, value}, {time: to, value}]);
+  for (const t of data.trades || []) {
+    const end = t.exit_time ?? lastTime;
+    if (end == null) continue;
+    seg("#2962ff", 0, t.entry_time, end, t.entry_price);
+    if (t.stop != null) seg("#d64545", 2, t.entry_time, end, t.stop);
+    if (t.target != null) seg("#0f9d6b", 2, t.entry_time, end, t.target);
+    if (t.open) {
+      const pl = (price, color, title) => candles.createPriceLine({price, color, lineWidth: 1,
+        lineStyle: 2, axisLabelVisible: true, title});
+      pl(t.entry_price, "#2962ff", "Bought");
+      if (t.target != null) pl(t.target, "#0f9d6b", "Sell: target");
+      if (t.stop != null) pl(t.stop, "#d64545", "Sell: stop");
+    }
+  }
   candles.setMarkers([...markers, ...extraMarkers].sort((a, b) => a.time - b.time));
   chart.timeScale().fitContent();
   new ResizeObserver(() => chart.applyOptions({width: el.clientWidth})).observe(el);

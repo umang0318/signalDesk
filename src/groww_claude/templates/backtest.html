@@ -49,7 +49,7 @@ function syncParams() {
   document.querySelectorAll(".params").forEach(el => {
     const on = el.dataset.slug === slug;
     el.style.display = on ? "contents" : "none";
-    el.querySelectorAll("input").forEach(i => i.disabled = !on);
+    el.querySelectorAll("input, select").forEach(i => i.disabled = !on);
   });
 }
 
@@ -65,7 +65,8 @@ function render(d) {
       ${stat("Trades", s.trades)}
       ${stat("Win rate", s.win_rate + "%")}${stat("Avg P&L (₹)", fmt(s.avg_pnl), pnlCls(s.avg_pnl))}
       ${stat("Best (₹)", fmt(s.best), "pos")}${stat("Worst (₹)", fmt(s.worst), "neg")}
-      ${stat("Profit factor", s.profit_factor ?? "—")}${stat("Max drawdown (₹)", fmt(s.max_drawdown), "neg")}</div>
+      ${stat("Profit factor", s.profit_factor ?? "—")}${stat("Max drawdown (₹)", fmt(s.max_drawdown), "neg")}
+      ${s.blocked_by_daily_cap ? stat("Skipped by daily loss cap", s.blocked_by_daily_cap) : ""}</div>
     ${d.charges_applied && s.trades ? `<p class="muted" style="font-size:12px;margin:10px 0 0">Charges: ${Object.entries(s.charge_breakdown)
       .filter(([k]) => k !== "total").map(([k, v]) => `${esc(CHARGE_NAMES[k] || label(k))} ₹${fmt(v)}`).join(" · ")}. Win rate, averages and the equity curve are after charges.</p>` : ""}
     ${d.shorts_included ? `<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Side</th><th>Trades</th><th>Win rate</th>
@@ -177,7 +178,7 @@ form.addEventListener("submit", async (e) => {
   const f = new FormData(form);
   const slug = f.get("strategy");
   const params = {};
-  document.querySelectorAll(`.params[data-slug="${slug}"] input`).forEach(i => params[i.name] = i.value);
+  document.querySelectorAll(`.params[data-slug="${slug}"] input, .params[data-slug="${slug}"] select`).forEach(i => params[i.name] = i.value);
   last = {strategy: slug, watchlist: f.get("watchlist"), symbols: f.get("symbols"), start: f.get("start"),
           end: f.get("end"), source: f.get("source"), params, include_charges: f.get("include_charges") === "on",
           include_shorts: f.get("include_shorts") === "on"};

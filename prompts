@@ -113,3 +113,13 @@ add proper logging with configurable logging module
 
 === 25. 2026-11-23 10:58 ===
 add claude.md in the repo to ensue it can be re-built and specify all required details. also add my inputs in prompts
+
+=== 26. 2026-11-24 17:35 ===
+create a strategy describe below
+VWAP Reins:
+
+1. Universe: liquid stocks only, from watchlist and relative volume, using the stocks that listed in watchlist.
+2. Filter: longs only when the index is above VWAP or its 20-EMA.
+3. Entry: a VWAP pullback or an opening-range break with volume. Pick one first.
+4. Exit: a 15–25 bp target, a stop at pullback low or VWAP capped around 25 bp, and a forced square-off at 3:15 PM. No conversion to delivery.
+5. Risk: a per-trade loss limit, a per-stock fill cap, a daily loss cap, and no adding to losers.

@@ -67,6 +67,7 @@ Env vars override: `DATABASE_URL`, `DATA_SOURCE`, `FLASK_PORT`, `GROWW_RATE_LIMI
 | `[groww]` | `rate_limit_per_second` = 8 (overall cap); `max_retries` = 4; `retry_base_seconds` = 1.0 (backoff 1,2,4,8 s) |
 | `[groww.limits]` | per request type `[per_second, per_minute]`: `auth` [5,30], `live_data` [10,300], `non_trading` [20,500], `historical` [3,100] (historical isn't documented by Groww; conservative) |
 | `[charges]` | Groww intraday equity: `brokerage_pct` 0.1 (max ₹20, min ₹5 per order), `stt_sell_pct` 0.025, `stamp_buy_pct` 0.003, `exchange_nse_pct` 0.00307, `exchange_bse_pct` 0.00375, `sebi_pct` 0.0001, `ipft_nse_pct` 0.0001, `gst_pct` 18 (on brokerage+exchange+SEBI+IPFT) |
+| `[strategies."<slug>"]` | default values for that strategy's params (e.g. `vwap-reins` `entry` = `vwap_pullback` / `orb_volume`) |
 | `[logging]` | `level` INFO; `console` true; `file` `logs/groww-claude.log` (`""` = off); `max_bytes` 5 MB; `backup_count` 5; `format`; `[logging.levels]` per-logger overrides (`werkzeug` WARNING, `groww_claude.access` INFO) |
 
 ## Architecture / file map
@@ -89,9 +90,13 @@ src/groww_claude/
                        synthetic), SOURCES registry (register_source/SourceSpec),
                        CandleStore (incremental cache, FetchLog per day, resume today from
                        last bar, FetchStats), trading_days, IST helpers, is_market_open
-  strategies/          base.py (Strategy, Param, Indicator, BUY/SELL/NONE, hooks: size,
-                       square_off, lookback_days), __init__.py (register/all/get, auto-
-                       discovery), sma_cross.py, sma_volume_cross.py
+  strategies/          base.py (Strategy, Param incl. kind "choice", Indicator, BUY/SELL/
+                       NONE, hooks: size, square_off, lookback_days, reference_symbols/
+                       use_references, daily_loss_cap; optional compute columns quantity/
+                       exit_price/exit_reason), __init__.py (register/all/get, auto-
+                       discovery), sma_cross.py, sma_volume_cross.py, vwap_reins.py,
+                       intraday/ (indicators, entries registry, exits walker, risk)
+  portfolio.py         cross-ticker rules: daily loss cap for backtest trades + live events
   signals.py           label_signals(): BUY / SELL (exit of a long opened that day) /
                        SHORT (sell with nothing open), intraday reset + square-off
   live.py              scan() for tiles/alerts (today-only state, short-side hiding),
@@ -113,7 +118,7 @@ src/groww_claude/
                        dashboard, watchlists, strategy (generic per strategy), backtest,
                        journal, error; partials _controls (source select, toggles),
                        _params (strategy params → fields), _chart (candles, volume, markers)
-tests/test_app.py      ~70 tests (fake broker, SQLite tmp DBs, sample data, frozen clock)
+tests/test_app.py      ~76 tests; tests/test_vwap_reins.py VWAP Reins + intraday toolkit; (fake broker, SQLite tmp DBs, sample data, frozen clock)
 ```
 
 All JSON APIs return `{"data": …, "error": …}`. Routes: `/`, `/watchlists`,
@@ -145,6 +150,16 @@ Groww 5-min history: max 30 days per request.
 
 **Strategy: watchlist-sma-volume-cross**: same, plus BUY needs the green candle's volume >
 sum of the previous `volume_lookback` (3) candles (continuing across days). Sells unchanged.
+
+**Strategy: vwap-reins** (`strategies/vwap_reins.py`, see README "VWAP Reins"): long-only
+intraday. Universe = watchlist ∩ liquid (avg daily turnover) ∩ relative volume. Longs only
+while the index (reference symbol, default NSE_NIFTY) is above its VWAP or 20-EMA. Entry is
+pluggable (`intraday/entries.py` registry): `vwap_pullback` (default) or `orb_volume`;
+default set in config.toml `[strategies."vwap-reins"] entry`. Exits priced inside the candle:
+target bp, stop at pullback low/VWAP capped at `stop_cap_bp`, square-off 15:15 (close of the
+15:10 candle). Risk: qty = loss limit ÷ (entry − stop) capped by capital per stock, max
+entries per stock per day, no re-entry after a loss (default), never adds to a position,
+daily loss cap across tickers (`portfolio.py`). Alerts only; nothing converts to delivery.
 
 **Live strategy page** (one generic template for every strategy): watchlist + data source +
 strategy params; ticker tiles green BUY / red "SELL (exit)" / dashed SHORT; tile state uses

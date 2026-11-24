@@ -9,7 +9,10 @@ a long, since a BUY is a buy call) or at square-off. A SELL that closes a long n
 opens a short; that matches the live page, where it is an exit call.
 
 One open position per ticker at a time, flat at the end of every day; each trade is
-sized with the strategy's `size()`.
+sized with the strategy's `size()`, unless the strategy gives a `quantity` on the BUY
+bar. A SELL bar's `exit_price` / `exit_reason` (e.g. a stop or target hit inside the
+candle) replace the close and "sell signal" when present. A strategy's
+`daily_loss_cap()` is applied across all tickers (see portfolio.py).
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import pandas as pd
 
 from .charges import ChargeRates, round_trip
 from .marketdata import CandleStore
+from .portfolio import cap_daily_loss_trades
 from .strategies import BUY, SELL, Strategy
 
 log = logging.getLogger(__name__)
@@ -79,6 +83,9 @@ def simulate(
     sq = strategy.square_off()
     trades: list[Trade] = []
     df = df[df.index >= pd.Timestamp(start)]
+    has_qty = "quantity" in df.columns
+    has_exit = "exit_price" in df.columns
+    has_reason = "exit_reason" in df.columns
     for _, day in df.groupby(df.index.date):
         # (side, entry time, entry price, qty) or None when flat
         pos: tuple[str, datetime, float, int] | None = None
@@ -87,12 +94,21 @@ def simulate(
             side, et, ep, qty = pos
             trades.append(Trade(symbol, et, ep, ts.to_pydatetime(), price, qty, reason, side))
 
-        def open_(side: str, ts, price: float):
+        def open_(side: str, ts, price: float, row=None):
             qty = strategy.size(price)
+            if row is not None and has_qty and row["quantity"] == row["quantity"]:
+                qty = int(row["quantity"])
             return (side, ts.to_pydatetime(), price, qty) if qty > 0 else None
 
         for ts, row in day.iterrows():
             t, sig, price = ts.time(), row["signal"], float(row["close"])
+            exit_px = row["exit_price"] if has_exit else float("nan")
+            if pos is not None and pos[0] == "LONG" and sig == SELL and exit_px == exit_px:
+                # The strategy priced its own exit (stop/target/square-off).
+                reason = (row["exit_reason"] if has_reason else "") or "sell signal"
+                close(pos, ts, float(exit_px), reason)
+                pos = None
+                continue
             if pos is not None and t >= sq:
                 close(pos, ts, price, "square-off")
                 pos = None
@@ -101,7 +117,7 @@ def simulate(
                 if t >= sq:
                     continue
                 if sig == BUY:
-                    pos = open_("LONG", ts, price)
+                    pos = open_("LONG", ts, price, row)
                 elif sig == SELL and allow_short:
                     pos = open_("SHORT", ts, price)
             elif pos[0] == "LONG" and sig == SELL:
@@ -109,7 +125,7 @@ def simulate(
                 pos = None
             elif pos[0] == "SHORT" and sig == BUY:
                 close(pos, ts, price, "buy signal (cover)")
-                pos = open_("LONG", ts, price)
+                pos = open_("LONG", ts, price, row)
         if pos is not None:  # day ended early (missing bars): close at last bar
             close(pos, day.index[-1], float(day["close"].iloc[-1]), "end of data")
     return trades
@@ -171,6 +187,23 @@ def apply_charges(trades: list[Trade], rates: ChargeRates) -> None:
         t.charge_breakdown = round_trip(rates, t.symbol, t.quantity, buy, sell)
 
 
+def load_references(
+    store: CandleStore, strategy: Strategy, start: date, end: date, errors: dict
+) -> None:
+    """Load the strategy's reference symbols (e.g. an index) and hand them over.
+    Failures are reported per symbol; the strategy decides what missing data means."""
+    frames = {}
+    for ref in strategy.reference_symbols():
+        try:
+            frames[ref] = store.frame(ref, start, end)
+        except Exception as exc:  # noqa: BLE001 - shown per ticker in the UI
+            errors[ref] = f"Reference data unavailable: {exc}"
+            continue
+        if frames[ref].empty:
+            errors[ref] = "Reference data unavailable: no candles"
+    strategy.use_references(frames)
+
+
 def run_backtest(
     store: CandleStore,
     strategy: Strategy,
@@ -194,6 +227,7 @@ def run_backtest(
     )
     warm_start = start - timedelta(days=strategy.lookback_days() * 7 // 5 + 4)
     per_symbol, all_trades, errors = [], [], {}
+    load_references(store, strategy, warm_start, end, errors)
     for sym in symbols:
         try:
             bars = store.frame(sym, warm_start, end)
@@ -207,12 +241,17 @@ def run_backtest(
         if rates is not None:
             apply_charges(trades, rates)
         all_trades.extend(trades)
-        s = summarize(trades)
+    all_trades, blocked = cap_daily_loss_trades(all_trades, strategy.daily_loss_cap())
+    for sym in symbols:
+        if sym in errors:
+            continue
+        s = summarize([t for t in all_trades if t.symbol == sym])
         s.pop("equity_curve")
         s.pop("charge_breakdown")
         s.pop("by_side")
         per_symbol.append({"symbol": sym, **s})
     summary = summarize(all_trades)
+    summary["blocked_by_daily_cap"] = len(blocked)
     for sym, err in errors.items():
         log.warning("Backtest %s: %s skipped: %s", strategy.slug, sym, err)
     log.info(

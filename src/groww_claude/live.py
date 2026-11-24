@@ -11,6 +11,7 @@ from datetime import date, timedelta
 
 from .charges import ChargeRates, round_trip
 from .marketdata import CandleStore
+from .portfolio import by_symbol, cap_daily_loss_events
 from .signals import label_signals
 from .strategies import Strategy
 
@@ -20,6 +21,35 @@ log = logging.getLogger(__name__)
 def _warm_start(strategy: Strategy, start: date) -> date:
     """Calendar date to load from so the strategy's indicators are warmed up."""
     return start - timedelta(days=strategy.lookback_days() * 7 // 5 + 4)
+
+
+def _load_references(store, strategy, start, end, errors) -> None:
+    from .backtest import load_references  # shared with the backtester
+
+    load_references(store, strategy, start, end, errors)
+
+
+def _event(sym: str, ts, row, strategy: Strategy) -> dict:
+    """One labelled candle as an alert event. A strategy may price its exit (stop or
+    target inside the candle) and size its entry; otherwise close and `size()` apply."""
+    price = float(row["close"])
+    exit_px = row.get("exit_price", float("nan"))
+    if row["label"] == "SELL" and exit_px == exit_px:
+        price = float(exit_px)
+    qty = row.get("quantity", float("nan"))
+    quantity = int(qty) if row["label"] == "BUY" and qty == qty else strategy.size(price)
+    ev = {
+        "symbol": sym,
+        "time": ts.isoformat(sep=" ", timespec="minutes"),
+        "signal": row["label"],
+        "price": round(price, 2),
+        "quantity": quantity,
+    }
+    for col in ("stop", "target", "exit_reason"):
+        val = row.get(col)
+        if val is not None and val == val and val != "":
+            ev[col] = round(float(val), 2) if col != "exit_reason" else str(val)
+    return ev
 
 
 def pair_alerts(
@@ -96,7 +126,9 @@ def scan(
     started = _time.monotonic()
     start = _warm_start(strategy, today)
     tiles, alerts, events, errors, hidden, hidden_tiles = [], [], [], {}, [], []
+    last_close: dict[str, float] = {}
     latest_day: date | None = None
+    _load_references(store, strategy, start, today, errors)
     for sym in symbols:
         try:
             bars = store.frame(sym, start, today)
@@ -114,18 +146,9 @@ def scan(
         latest_day = max(latest_day or day, day)
         wanted = df["label"].isin(["BUY", "SELL", "SHORT"] if show_shorts else ["BUY", "SELL"])
         todays = df[(df.index.date == day) & wanted]
-        sym_events = [
-            {
-                "symbol": sym,
-                "time": ts.isoformat(sep=" ", timespec="minutes"),
-                "signal": row["label"],
-                "price": round(float(row["close"]), 2),
-                "quantity": strategy.size(float(row["close"])),
-            }
-            for ts, row in todays.iterrows()
-        ]
+        sym_events = [_event(sym, ts, row, strategy) for ts, row in todays.iterrows()]
         events.extend(sym_events)
-        alerts.extend(pair_alerts(sym, sym_events, round(float(last["close"]), 2), rates))
+        last_close[sym] = round(float(last["close"]), 2)
         extra = {
             ind.column: (
                 None if df[ind.column].isna().iloc[-1] else round(float(df[ind.column].iloc[-1]), 2)
@@ -148,13 +171,29 @@ def scan(
             "bar_time": last_ts.isoformat(sep=" ", timespec="minutes"),
             "quantity": strategy.size(float(last["close"])),
             "indicators": extra,
-            "last_signal": next((e for e in reversed(events) if e["symbol"] == sym), None),
         }
         if state == "SHORT" and not show_shorts:
             hidden.append(sym)
             hidden_tiles.append(tile)
             continue
         tiles.append(tile)
+    # Portfolio rules across tickers (e.g. a daily loss cap), then one alert row per trade.
+    notes: list[str] = []
+    events, blocked = cap_daily_loss_events(events, strategy.daily_loss_cap())
+    if blocked:
+        first = min(blocked.values())
+        notes.append(
+            f"Daily loss cap of ₹{strategy.daily_loss_cap():,.0f} reached; "
+            f"buy calls from {first[11:]} on are suppressed ({', '.join(sorted(blocked))})."
+        )
+    per_sym = by_symbol(events)
+    for sym, sym_events in per_sym.items():
+        alerts.extend(pair_alerts(sym, sym_events, last_close[sym], rates))
+    for tile in tiles + hidden_tiles:
+        mine = per_sym.get(tile["symbol"], [])
+        tile["last_signal"] = mine[-1] if mine else None
+        if tile["symbol"] in blocked:
+            tile["note"] = f"Buy at {blocked[tile['symbol']][11:]} skipped: daily loss cap"
     alerts.sort(key=lambda a: a["time"], reverse=True)
     for sym, err in errors.items():
         log.warning("Scan %s: %s skipped: %s", strategy.slug, sym, err)
@@ -175,6 +214,7 @@ def scan(
         "hidden_tiles": hidden_tiles,
         "alerts": alerts,
         "errors": errors,
+        "notes": notes,
         "as_of": latest_day.isoformat() if latest_day else None,
     }
 
@@ -188,6 +228,7 @@ def chart_data(
     show_shorts: bool = False,
 ) -> dict:
     warm = _warm_start(strategy, start)
+    _load_references(store, strategy, warm, end, {})
     df = strategy.compute(store.frame(symbol, warm, end))
     df["label"] = label_signals(df, strategy)
     df = df[df.index.date >= start]

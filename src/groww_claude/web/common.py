@@ -31,7 +31,7 @@ def fail(message: str, status: int = 400):
 
 def strategy_from(slug: str, params: dict) -> Strategy:
     cls = get_strategy(slug) or abort(404)
-    return cls.from_form(params)
+    return cls.from_form(params, svc().settings.strategy_defaults.get(slug))
 
 
 def source_from(raw: str | None) -> str:

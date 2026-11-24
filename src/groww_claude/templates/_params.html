@@ -1,9 +1,17 @@
-{# Renders a strategy's tunable params as form fields. Needs `strategy` (a Strategy class). #}
+{# Renders a strategy's tunable params as form fields. Needs `strategy` (a Strategy class).
+   `param_default(strategy, p)` gives config.toml's override or the Param's default. #}
 {% for p in strategy.params %}
+{% set val = param_default(strategy, p) %}
 <label class="field" title="{{ p.help }}">{{ p.label }}
-  <input name="{{ p.name }}" value="{{ p.default }}"
+  {% if p.kind == 'choice' %}
+  <select name="{{ p.name }}" style="width:170px">
+    {% for v, lab in p.choices %}<option value="{{ v }}" {% if v == val %}selected{% endif %}>{{ lab }}</option>{% endfor %}
+  </select>
+  {% else %}
+  <input name="{{ p.name }}" value="{{ val }}"
     {% if p.kind == 'time' %}type="time"{% elif p.kind in ('int', 'float') %}type="number" step="{{ '1' if p.kind == 'int' else 'any' }}"{% else %}type="text"{% endif %}
     {% if p.min is not none %}min="{{ p.min }}"{% endif %} {% if p.max is not none %}max="{{ p.max }}"{% endif %}
     style="width:{{ '170px' if p.kind == 'float' else '130px' }}">
+  {% endif %}
 </label>
 {% endfor %}

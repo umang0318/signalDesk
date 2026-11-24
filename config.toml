@@ -69,3 +69,14 @@ format = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
 # Per-module overrides, e.g. "groww_claude.broker" = "DEBUG" to trace every API call.
 "groww_claude.access" = "INFO"     # one line per /api request
 "werkzeug" = "WARNING"             # Flask's own access log (duplicate of the above)
+
+# Default values for a strategy's settings, by strategy slug. Anything set here becomes
+# the starting value on that strategy's page and in backtests (you can still change it
+# there). Leave a setting out to use the strategy's own default.
+[strategies."vwap-reins"]
+# "vwap_pullback" (default) or "orb_volume" (opening-range break with volume)
+entry = "vwap_pullback"
+# index_symbol = "NSE_NIFTY"
+# target_bp = 20
+# max_loss_per_trade = 1000
+# daily_loss_cap = 3000

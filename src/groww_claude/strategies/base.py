@@ -24,10 +24,12 @@ class Param:
     name: str
     label: str
     default: Any
-    kind: str = "int"  # int | float | time | str
+    kind: str = "int"  # int | float | time | str | choice
     min: float | None = None
     max: float | None = None
     help: str = ""
+    # For kind="choice": (value, label) pairs, rendered as a dropdown.
+    choices: tuple[tuple[str, str], ...] = ()
 
     def coerce(self, raw: Any) -> Any:
         if raw is None or raw == "":
@@ -39,6 +41,12 @@ class Param:
         elif self.kind == "time":
             hh, mm = str(raw).split(":")[:2]
             val = f"{int(hh):02d}:{int(mm):02d}"
+        elif self.kind == "choice":
+            val = str(raw)
+            if val not in {v for v, _ in self.choices}:
+                options = ", ".join(v for v, _ in self.choices)
+                raise ValueError(f"{self.label} must be one of: {options}")
+            return val
         else:
             val = str(raw)
         if self.min is not None and val < self.min:
@@ -71,8 +79,15 @@ class Strategy(ABC):
     settings: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_form(cls, form: dict[str, Any]) -> Strategy:
-        return cls({p.name: p.coerce(form.get(p.name)) for p in cls.params})
+    def from_form(cls, form: dict[str, Any], defaults: dict[str, Any] | None = None) -> Strategy:
+        """Build from submitted form values. `defaults` (e.g. from config.toml) fill in
+        anything the form leaves blank, before the Param's own default."""
+        defaults = defaults or {}
+        values = {}
+        for p in cls.params:
+            raw = form.get(p.name)
+            values[p.name] = p.coerce(defaults.get(p.name) if raw in (None, "") else raw)
+        return cls(values)
 
     def __post_init__(self) -> None:
         for p in self.params:
@@ -92,6 +107,29 @@ class Strategy(ABC):
         """Time at which intraday positions are closed (backtests, long/short labelling).
         Strategies expose it as a `square_off_time` param; 15:20 otherwise."""
         return _hhmm(self.settings.get("square_off_time", "15:20"))
+
+    # ---- Optional hooks (generic code calls these for every strategy) ----------------
+    #
+    # `compute()` may also add these per-bar columns; the backtester and live scan use
+    # them when present:
+    #   quantity     on a BUY bar: shares to buy (instead of `size(price)`)
+    #   exit_price   on a SELL bar: the exit fill (e.g. a stop or target level) instead
+    #                of the candle close
+    #   exit_reason  on a SELL bar: why the position was closed (shown in backtests)
+
+    def reference_symbols(self) -> list[str]:
+        """Other symbols the strategy reads (e.g. an index for a market filter). Their
+        bars are loaded for the same dates and passed to `use_references()` first."""
+        return []
+
+    def use_references(self, frames: dict[str, pd.DataFrame]) -> None:
+        """Receive bars for `reference_symbols()` (missing ones are left out)."""
+        self.references = frames
+
+    def daily_loss_cap(self) -> float | None:
+        """Rupees of realised loss per day, across all tickers, after which no new
+        entries are taken that day. None = no cap."""
+        return None
 
     def size(self, price: float) -> int:
         capital = float(self.settings.get("capital", 0) or 0)
