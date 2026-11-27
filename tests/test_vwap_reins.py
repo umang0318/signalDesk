@@ -66,8 +66,25 @@ def test_opening_range_known_only_after_it_ends():
 
 
 # ----------------------------------------------------------------- entry + exits
-def test_vwap_pullback_entry_then_target():
-    df = reins().compute(frame([*PULLBACK, (101.8, 102.2, 101.7, 102.1)]))
+def test_target_is_twice_the_stop_distance_by_default():
+    s = reins()
+    assert (s.settings["target_mode"], s.settings["target_rr"]) == ("rr", 2.0)
+    df = s.compute(frame([*PULLBACK, (101.8, 102.2, 101.7, 102.1), (102.1, 102.4, 102.0, 102.3)]))
+    buy = df.iloc[6]
+    # Stop 101.55 is 0.25 below the 101.80 entry, so the target is 2 x 0.25 above it.
+    assert (buy["stop"], buy["target"]) == (101.55, 102.30)
+    assert df["signal"].iloc[7] == 0  # 102.2 high: not there yet
+    assert (df["exit_reason"].iloc[-1], df["exit_price"].iloc[-1]) == ("target", 102.30)
+
+
+def test_target_multiple_is_configurable_and_follows_the_stop():
+    # Wide stop cap: the stop sits at the pullback low (100.90), 0.90 below the entry.
+    df = reins(stop_cap_bp=200, target_rr=1.5).compute(frame(PULLBACK))
+    assert (df["stop"].iloc[6], df["target"].iloc[6]) == (100.90, 103.15)  # 101.80 + 1.5 x 0.90
+
+
+def test_vwap_pullback_entry_then_fixed_bp_target():
+    df = reins(target_mode="bp").compute(frame([*PULLBACK, (101.8, 102.2, 101.7, 102.1)]))
     assert df["signal"].tolist() == [0, 0, 0, 0, 0, 0, BUY, SELL]
     buy = df.iloc[6]
     # Pullback low 100.9 is 88 bp away, so the stop is capped at 25 bp below 101.8.
@@ -95,7 +112,7 @@ def test_stop_at_vwap_basis_and_gap_through_stop():
 
 
 def test_forced_square_off_at_1515():
-    s = reins(target_bp=100)
+    s = reins(target_rr=10)
     assert s.square_off().strftime("%H:%M") == "15:10"  # the candle that closes at 15:15
     rows = [*PULLBACK, *flat(80)]
     df = s.compute(frame(rows, start="2026-11-20 09:15"))
@@ -124,7 +141,7 @@ def test_entries_per_stock_capped_and_no_reentry_after_loss():
 
 def test_never_adds_to_an_open_position():
     # The setup repeats while the first trade is still open (wide target and stop).
-    df = reins(target_bp=100, stop_cap_bp=200).compute(frame([*PULLBACK, *PULLBACK[4:]]))
+    df = reins(target_rr=10, stop_cap_bp=200).compute(frame([*PULLBACK, *PULLBACK[4:]]))
     assert (df["signal"] == BUY).sum() == 1
 
 
@@ -170,8 +187,8 @@ def test_index_filter():
 
 # ----------------------------------------------------------------- generic hooks
 def test_simulate_uses_strategy_quantity_and_exit_price():
-    s = reins()
-    df = reins().compute(frame([*PULLBACK, (101.8, 102.2, 101.7, 102.1)]))
+    s = reins(target_mode="bp")
+    df = s.compute(frame([*PULLBACK, (101.8, 102.2, 101.7, 102.1)]))
     (t,) = simulate("NSE_X", df, s, date(2026, 11, 20))
     assert (t.quantity, t.entry_price, t.exit_price, t.exit_reason) == (
         2946,
@@ -250,7 +267,8 @@ def test_backtest_and_scan_on_sample_data(client, entry):
     assert trades and all(t["side"] == "LONG" for t in trades)
     assert {t["exit_reason"].split(" ")[0] for t in trades} <= {"target", "stop", "square-off"}
     assert all(t["exit_time"][11:] <= "15:10" for t in trades)
-    assert all(abs(t["return_pct"]) <= 0.26 or "square" in t["exit_reason"] for t in trades)
+    # Stops are capped at 25 bp and targets are 2x the stop distance.
+    assert all(abs(t["return_pct"]) <= 0.51 or "square" in t["exit_reason"] for t in trades)
     wid = client.get("/api/watchlists").json["data"][0]["id"]
     scan = client.get(
         f"/api/strategies/vwap-reins/scan?watchlist={wid}&source=sample&entry={entry}"

@@ -1,0 +1,196 @@
+{% extends "base.html" %}
+{% import "_controls.html" as ui with context %}
+{% block title %}Compare strategies · {{ app_name }}{% endblock %}
+{% block head %}
+<style>
+  .runs { display:grid; gap:10px; }
+  .run { border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .run .head { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; }
+  .run .head b { font-size:14px; }
+  .run .head button { font-size:12px; padding:2px 8px; }
+  .stats { display:grid; gap:10px; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); }
+  .stat { border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .stat .k { font-size:12px; color:var(--muted); } .stat .v { font-size:18px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; }
+  .chip { font-size:12px; border-radius:999px; padding:2px 10px; border:1px solid var(--line); background:var(--bg); }
+  .chip.all { background:var(--good-bg); border-color:var(--good); }
+  .groups { display:grid; gap:12px; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); }
+  .group h3 { font-size:13px; margin:0 0 6px; }
+  td.yes { color:var(--good); font-weight:600; } td.no { color:var(--muted); }
+  .filters { display:flex; gap:6px; flex-wrap:wrap; font-weight:400; }
+  .filters button { font-size:12px; padding:2px 10px; }
+  .filters button.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+</style>
+{% endblock %}
+{% block body %}
+<header><h1>Compare strategies</h1>
+  <span class="muted">Run several strategies over the same tickers and see which tickers each one reports.</span></header>
+<main>
+  <section class="wide">
+    <form id="cmp" class="row">
+      <label class="field">Watchlist<select name="watchlist" id="watchlist"></select></label>
+      <label class="field">or symbols<input name="symbols" placeholder="RELIANCE, INFY" style="width:180px"></label>
+      {{ ui.source_select() }}
+      <label class="field" title="Latest session: tickers with a buy call today (from the live scan). Date range: tickers the strategy traded at least once in a backtest.">Compare
+        <select name="mode" id="mode">
+          <option value="session">Latest session's calls</option>
+          <option value="range">Trades in a date range</option>
+        </select></label>
+      <label class="field range-only">From<input type="date" name="start" id="start"></label>
+      <label class="field range-only">To<input type="date" name="end" id="end"></label>
+      {{ ui.toggle("include_shorts", "Short sells", "Include short-sell calls",
+           help="Count short-sell calls (a sell with nothing open) as reported tickers. Off by default.") }}
+      <button class="primary" id="run">Compare</button>
+    </form>
+    <p class="muted" style="font-size:12px;margin:8px 0 0">Analysis only: nothing is saved to the alerts table and no orders are placed.
+      Every strategy uses the same candles, which are cached in the database.</p>
+  </section>
+  <section class="wide">
+    <h2>Strategies to compare
+      <span class="row" style="font-weight:400">
+        <select id="add-slug">{% for s in strategies %}<option value="{{ s.slug }}">{{ s.name }}</option>{% endfor %}</select>
+        <button type="button" id="add">Add</button>
+        <button type="button" id="reset" title="One of each strategy with its default settings">Reset</button>
+      </span></h2>
+    <div id="runs" class="runs"></div>
+    <p class="muted" style="font-size:12px;margin:8px 0 0">Add the same strategy more than once to compare two settings of it (for example two entry types).</p>
+  </section>
+  <div id="out" style="display:contents"></div>
+</main>
+{% for strategy in strategies %}
+<template data-slug="{{ strategy.slug }}" data-name="{{ strategy.name }}"><div class="row">{% include "_params.html" %}</div></template>
+{% endfor %}
+{% endblock %}
+{% block scripts %}
+<script>
+const form = $("#cmp");
+const STORE_KEY = "compare:runs";
+const templates = Object.fromEntries([...document.querySelectorAll("template[data-slug]")].map(t => [t.dataset.slug, t]));
+let last = null, filter = "all";
+
+function addRun(slug, params) {
+  const tpl = templates[slug]; if (!tpl) return;
+  const card = document.createElement("div");
+  card.className = "run"; card.dataset.slug = slug;
+  card.innerHTML = `<div class="head"><b>${esc(tpl.dataset.name)}</b><button type="button" class="remove">Remove</button></div>`;
+  card.append(tpl.content.cloneNode(true));
+  for (const [k, v] of Object.entries(params || {})) {
+    const el = card.querySelector(`[name="${CSS.escape(k)}"]`); if (el) el.value = v;
+  }
+  $("#runs").append(card);
+}
+function readRuns() {
+  return [...document.querySelectorAll("#runs .run")].map(card => ({
+    strategy: card.dataset.slug,
+    params: Object.fromEntries([...card.querySelectorAll("input[name], select[name]")].map(i => [i.name, i.value])),
+  }));
+}
+function saveRuns() { try { localStorage.setItem(STORE_KEY, JSON.stringify(readRuns())); } catch {} }
+function resetRuns() { $("#runs").innerHTML = ""; Object.keys(templates).forEach(s => addRun(s)); saveRuns(); }
+
+function syncMode() {
+  const range = $("#mode").value === "range";
+  document.querySelectorAll(".range-only").forEach(el => el.style.display = range ? "" : "none");
+}
+
+const stat = (k, v, cls="") => `<div class="stat"><div class="k">${esc(k)}</div><div class="v ${cls}">${esc(v)}</div></div>`;
+const short = (s) => s.replace(/^NSE_/, "");
+const chips = (syms, cls="") => syms.length ? `<div class="chips">${syms.map(s => `<span class="chip ${cls}">${esc(short(s))}</span>`).join("")}</div>`
+  : '<span class="muted">None</span>';
+
+function detail(d, info) {
+  if (!info) return "—";
+  if (d.mode === "range") return `✓ ${info.trades} trade${info.trades === 1 ? "" : "s"} · <span class="${pnlCls(info.net_pnl)}">₹${fmt(info.net_pnl)}</span>`;
+  const sig = info.signal === "EXIT" ? "bought, exited" : info.signal === "SHORT" ? "short call" : "buy open";
+  return `✓ ${esc(info.first_time)} · ${sig}` + (info.net_pnl != null ? ` · <span class="${pnlCls(info.net_pnl)}">₹${fmt(info.net_pnl)}</span>` : "");
+}
+
+function renderMatrix(d) {
+  const n = d.runs.length;
+  const rows = d.matrix.filter(r => filter === "all" || (filter === "common" && r.count === n)
+    || (filter === "one" && r.count === 1) || (filter === "diff" && r.count < n));
+  return rows.length ? `<div class="table-wrap"><table><thead><tr><th>Ticker</th><th>Reported by</th>
+    ${d.runs.map(r => `<th class="l">${esc(r.label)}</th>`).join("")}</tr></thead><tbody>
+    ${rows.map(r => `<tr><td>${esc(short(r.symbol))}</td><td data-sort-value="${r.count}">${r.count} of ${n}</td>
+      ${d.runs.map(run => `<td class="l ${r.by[run.key] ? "yes" : "no"}">${detail(d, r.by[run.key])}</td>`).join("")}</tr>`).join("")}
+    </tbody></table></div>` : '<span class="muted">No tickers match this filter.</span>';
+}
+
+function render(d) {
+  last = d;
+  const n = d.runs.length;
+  const what = (d.mode === "range" ? "was traded at least once in the date range" : "has a buy call on the latest session")
+    + (d.shorts_included ? (d.mode === "range" ? " (shorts included)" : " (or a short-sell call)") : "");
+  const errs = d.runs.flatMap(r => Object.entries(r.errors || {}).map(([s, e]) => `${esc(r.label)} · ${esc(s)}: ${esc(e)}`))
+    .concat(d.runs.flatMap(r => (r.notes || []).map(x => `${esc(r.label)}: ${esc(x)}`)));
+  const asOf = [...new Set(d.runs.map(r => r.as_of).filter(Boolean))].join(", ");
+  $("#out").innerHTML = `
+  <section class="wide"><h2>Summary <span class="muted" style="font-weight:400">${d.source === "sample" ? "sample data" : "Groww data"}${asOf ? ` · latest session ${esc(asOf)}` : ""}</span></h2>
+    <div class="stats">${stat("Tickers scanned", d.symbols_scanned)}${stat("Union (any strategy)", d.union.length)}
+      ${stat(n > 1 ? "In all strategies" : "Reported", d.intersection.length, d.intersection.length ? "pos" : "")}
+      ${d.runs.map(r => stat(r.label, `${d.counts[r.key]} · ${d.only[r.key].length} only`)).join("")}</div>
+    <p class="muted" style="font-size:12px;margin:10px 0 0">A ticker counts as reported by a strategy when it ${what}.
+      ${d.mode === "range" ? "" : "Exits only follow buys, so this is the list of tickers each strategy told you to buy."}</p>
+    ${d.data_stats ? `<p class="muted" style="font-size:12px;margin:4px 0 0">Data: ${d.data_stats.requests} Groww request(s); ${d.data_stats.days_from_cache} ticker-day(s) from the database.</p>` : ""}
+    ${errs.length ? `<p class="err">${errs.join("<br>")}</p>` : ""}</section>
+  <section class="wide"><h2>Union and differences</h2>
+    <div class="groups">
+      <div class="group"><h3>Union: reported by any (${d.union.length})</h3>${chips(d.union)}</div>
+      ${n > 1 ? `<div class="group"><h3>Reported by all ${n} (${d.intersection.length})</h3>${chips(d.intersection, "all")}</div>` : ""}
+      ${n > 1 ? d.runs.map(r => `<div class="group"><h3>Only in ${esc(r.label)} (${d.only[r.key].length})</h3>${chips(d.only[r.key])}</div>`).join("") : ""}
+      ${n > 1 ? d.runs.map(r => `<div class="group"><h3>Missed by ${esc(r.label)} (${d.missing[r.key].length})</h3>
+        <div class="muted" style="font-size:12px;margin-bottom:4px">Reported by another strategy but not this one</div>${chips(d.missing[r.key])}</div>`).join("") : ""}
+    </div></section>
+  <section class="wide"><h2>Ticker × strategy
+      <span class="filters">${[["all", "All"], ["common", "In all"], ["diff", "Differences"], ["one", "Only in one"]]
+        .map(([k, t]) => `<button type="button" data-filter="${k}" class="${filter === k ? "on" : ""}">${t}</button>`).join("")}</span></h2>
+    <div id="matrix">${renderMatrix(d)}</div></section>
+  ${n > 1 ? `<section class="wide"><h2>Overlap between strategies <span class="muted" style="font-weight:400">tickers both report</span></h2>
+    <div class="table-wrap"><table><thead><tr><th></th>${d.runs.map(r => `<th>${esc(r.label)}</th>`).join("")}</tr></thead><tbody>
+    ${d.runs.map(a => `<tr><td>${esc(a.label)}</td>${d.runs.map(b => `<td class="${a.key === b.key ? "muted" : ""}">${d.overlap[a.key][b.key]}</td>`).join("")}</tr>`).join("")}
+    </tbody></table></div></section>` : ""}
+  ${d.mode === "range" ? `<section class="wide"><h2>Backtest totals</h2><div class="table-wrap"><table><thead><tr><th>Strategy</th>
+    <th>Tickers traded</th><th>Trades</th><th>Win rate</th><th>Net P&L ₹</th></tr></thead><tbody>
+    ${d.runs.map(r => `<tr><td>${esc(r.label)}</td><td>${d.counts[r.key]}</td><td>${r.trades}</td><td>${r.win_rate}%</td>
+      <td class="${pnlCls(r.net_pnl)}">${fmt(r.net_pnl)}</td></tr>`).join("")}</tbody></table></div>
+    <p class="muted" style="font-size:12px;margin:8px 0 0">After Groww charges. Open the Backtest page for full details of one strategy.</p></section>` : ""}`;
+}
+
+$("#out").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-filter]"); if (!b || !last) return;
+  filter = b.dataset.filter;
+  document.querySelectorAll("button[data-filter]").forEach(x => x.classList.toggle("on", x === b));
+  $("#matrix").innerHTML = renderMatrix(last);
+});
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(form));
+  const runs = readRuns();
+  if (!runs.length) { $("#out").innerHTML = '<section class="wide err">Add at least one strategy.</section>'; return; }
+  saveRuns();
+  $("#run").disabled = true; $("#run").textContent = "Comparing…";
+  const {data, error} = await api("/api/compare", {json: {...f, runs, include_shorts: $("#include_shorts").checked}});
+  $("#run").disabled = false; $("#run").textContent = "Compare";
+  if (error) { $("#out").innerHTML = `<section class="wide err">${esc(error)}</section>`; return; }
+  render(data);
+});
+form.addEventListener("change", (e) => {
+  if (e.target.name === "watchlist") try { localStorage.setItem("watchlist", e.target.value); } catch {}
+  if (e.target.name === "mode") syncMode();
+});
+$("#runs").addEventListener("click", (e) => { if (e.target.closest(".remove")) { e.target.closest(".run").remove(); saveRuns(); } });
+$("#runs").addEventListener("change", saveRuns);
+$("#add").addEventListener("click", () => { addRun($("#add-slug").value); saveRuns(); });
+$("#reset").addEventListener("click", resetRuns);
+
+const today = new Date(), ago = new Date(Date.now() - 30 * 864e5);
+$("#end").value = today.toISOString().slice(0, 10); $("#start").value = ago.toISOString().slice(0, 10);
+let saved = null;
+try { saved = JSON.parse(localStorage.getItem(STORE_KEY) || "null"); } catch {}
+if (Array.isArray(saved) && saved.some(r => templates[r.strategy])) saved.forEach(r => addRun(r.strategy, r.params));
+else resetRuns();
+syncMode();
+loadWatchlists($("#watchlist"));
+</script>
+{% endblock %}

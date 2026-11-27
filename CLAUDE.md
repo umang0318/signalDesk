@@ -106,6 +106,15 @@ src/groww_claude/
   charges.py           ChargeRates, order_charges, round_trip
   journal.py           JournalLeg validation, FIFO matching → open positions / closed
                        trades / realised P&L by product, is_open_buy, legacy migration
+  journal_import.py    CSV upload of journal legs: parse_file (header aliases in COLUMNS),
+                       validate_row (row-level sanity), run_import (job body: one DB
+                       transaction per row, skip duplicates, rejected rows + reasons)
+  jobs.py              Generic background jobs (JobRunner on Services.jobs): worker thread,
+                       progress/counts/issues, cancel; in memory only
+  compare.py           Compare strategies: run several (copies allowed, own params) over the
+                       same tickers; union / intersection / only-in / missed-by / matrix /
+                       pairwise overlap of reported tickers (latest-session calls or
+                       backtest trades in a range). Saves nothing.
   decisions.py         Taken/Not taken: record (upsert/clear), listing, attach_to_tiles
   alerts.py            Persistent alerts (table `alerts`, UUID id): sync() inserts/closes,
                        never deletes; for_day() feeds the alerts table; alerted tickers
@@ -118,13 +127,13 @@ src/groww_claude/
                        dashboard, watchlists, strategy (generic per strategy), backtest,
                        journal, error; partials _controls (source select, toggles),
                        _params (strategy params → fields), _chart (candles, volume, markers)
-tests/test_app.py      ~76 tests; tests/test_vwap_reins.py VWAP Reins + intraday toolkit; (fake broker, SQLite tmp DBs, sample data, frozen clock)
+tests/test_app.py      ~76 tests; tests/test_journal_import.py journal CSV upload; tests/test_vwap_reins.py VWAP Reins + intraday toolkit; (fake broker, SQLite tmp DBs, sample data, frozen clock)
 ```
 
 All JSON APIs return `{"data": …, "error": …}`. Routes: `/`, `/watchlists`,
-`/strategies/<slug>`, `/backtest`, `/journal`; `/api/profile|funds|holdings|positions`,
+`/strategies/<slug>`, `/compare`, `/backtest`, `/journal`; `/api/profile|funds|holdings|positions`,
 `/api/reconnect`, `/api/watchlists[...]` (+ `/import-account`),
-`/api/strategies/<slug>/scan|chart`, `/api/backtest`, `/api/decisions`, `/api/journal[...]`
+`/api/strategies/<slug>/scan|chart`, `/api/compare`, `/api/backtest`, `/api/decisions`, `/api/journal[...]`
 (+ `PUT /<id>`, `POST /<id>/product`).
 
 ## Features and their exact behaviour
@@ -156,7 +165,8 @@ intraday. Universe = watchlist ∩ liquid (avg daily turnover) ∩ relative volu
 while the index (reference symbol, default NSE_NIFTY) is above its VWAP or 20-EMA. Entry is
 pluggable (`intraday/entries.py` registry): `vwap_pullback` (default) or `orb_volume`;
 default set in config.toml `[strategies."vwap-reins"] entry`. Exits priced inside the candle:
-target bp, stop at pullback low/VWAP capped at `stop_cap_bp`, square-off 15:15 (close of the
+target = entry + `target_rr` (default 2) x stop distance, or fixed `target_bp` when
+`target_mode` = bp; stop at pullback low/VWAP capped at `stop_cap_bp`, square-off 15:15 (close of the
 15:10 candle). Risk: qty = loss limit ÷ (entry − stop) capped by capital per stock, max
 entries per stock per day, no re-entry after a loss (default), never adds to a position,
 daily loss cap across tickers (`portfolio.py`). Alerts only; nothing converts to delivery.
@@ -185,11 +195,28 @@ breakdown, long vs short table, win rate, profit factor, drawdown, equity curve,
 table, per-ticker 5-min chart with SMA and entry/exit markers (B/S, SS/C), trade lists,
 data stats (API requests vs cached days). Charges on shorts: sell leg = entry.
 
+**Compare strategies** (`/compare`, sidebar under Strategies): add any registered strategy
+(several copies allowed, each with its own params, remembered in the browser), pick a
+watchlist or symbols and a mode: *latest session's calls* (ticker reported = buy call on the
+latest session, or a short call if ticked; nothing saved to `alerts`) or *trades in a date
+range* (ticker reported = at least one backtest trade). Shows union, in-all, only-in-X,
+missed-by-X, a ticker × strategy matrix with filters, a pairwise overlap table and (range)
+backtest totals. New strategies appear automatically.
+
 **Trade journal**: independent BUY and SELL entries (date, time, ticker, qty, price, product
 INTRADAY/MTF/DELIVERY, strategy, notes). FIFO matching per symbol → open positions (avg
 price, products), closed trades (days held, P&L), realised P&L by product. Edit any entry,
 delete, "Record sell" prefill. Convert to MTF only for buys with quantity still open
 (button disabled otherwise; server also rejects).
+**Journal upload** (CSV, `POST /api/journal/imports`, multipart `file`, `skip_duplicates`):
+runs as a background job (`Services.jobs`); the page polls `GET /api/journal/imports/<id>`
+and shows progress, counts, rejected rows with reasons (`/rejected.csv` to download),
+Cancel; reopening the page resumes a running upload. Row-level sanity: a row is written
+only if complete and valid (all columns present, required fields set, BUY/SELL, whole
+positive qty, positive finite price, real date not in the future, HH:MM, known product,
+valid symbol), and each row is its own transaction, so cancel/crash/DB error never leaves
+a half-written row. Re-uploads skip rows identical to stored legs. Template at
+`/api/journal/imports/template.csv`. Bad header/encoding fails at once with 400.
 
 **All tables** are click-to-sort (numeric aware, ▲/▼, survives re-render) via `base.html`.
 

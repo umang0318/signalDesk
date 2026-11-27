@@ -123,3 +123,6 @@ VWAP Reins:
 3. Entry: a VWAP pullback or an opening-range break with volume. Pick one first.
 4. Exit: a 15–25 bp target, a stop at pullback low or VWAP capped around 25 bp, and a forced square-off at 3:15 PM. No conversion to delivery.
 5. Risk: a per-trade loss limit, a per-stock fill cap, a daily loss cap, and no adding to losers.
+
+=== 27. 2026-11-26 11:00 ===
+In VWAP Reins target to be 2x of SL

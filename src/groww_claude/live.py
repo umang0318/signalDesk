@@ -258,5 +258,70 @@ def chart_data(
         for ind in strategy.indicators
     }
     keep = {"BUY", "SELL", "SHORT"} if show_shorts else {"BUY", "SELL"}
-    markers = [{"time": epoch(ts), "signal": lab} for ts, lab in df["label"].items() if lab in keep]
-    return {"candles": candles, "volume": volume, "lines": lines, "markers": markers}
+    markers, trades = [], []
+    for ts, row in df[df["label"].isin(keep)].iterrows():
+        ev = _event(symbol, ts, row, strategy)
+        markers.append(
+            {
+                "time": epoch(ts),
+                "signal": ev["signal"],
+                "price": ev["price"],
+                "reason": ev.get("exit_reason", ""),
+            }
+        )
+    for t in _chart_trades(df, strategy):
+        trades.append(
+            {
+                **t,
+                "entry_time": epoch(t["entry_time"]),
+                "exit_time": epoch(t["exit_time"]) if t["exit_time"] is not None else None,
+            }
+        )
+    return {
+        "candles": candles,
+        "volume": volume,
+        "lines": lines,
+        "markers": markers,
+        "trades": trades,
+    }
+
+
+def _chart_trades(df, strategy: Strategy) -> list[dict]:
+    """Long trades as the chart should draw them: buy candle -> exit candle, with the
+    strategy's stop/target when it gives them. The last one may still be open."""
+    sq = strategy.square_off()
+    out: list[dict] = []
+    cur: dict | None = None
+    prev = None
+    for ts, row in df.iterrows():
+        if cur is not None and (ts.date() != cur["entry_time"].date() or ts.time() > sq):
+            # Day ended / squared off without a sell call: closed at the square-off candle.
+            end_ts, end_row = prev
+            cur.update(exit_time=end_ts, exit_price=round(float(end_row["close"]), 2))
+            cur.update(reason="square-off", open=False)
+            out.append(cur)
+            cur = None
+        lab = row["label"]
+        if lab == "BUY" and cur is None:
+            ev = _event("", ts, row, strategy)
+            cur = {
+                "entry_time": ts,
+                "entry_price": ev["price"],
+                "quantity": ev["quantity"],
+                "stop": ev.get("stop"),
+                "target": ev.get("target"),
+                "exit_time": None,
+                "exit_price": None,
+                "reason": "",
+                "open": True,
+            }
+        elif lab == "SELL" and cur is not None:
+            ev = _event("", ts, row, strategy)
+            cur.update(exit_time=ts, exit_price=ev["price"], open=False)
+            cur["reason"] = ev.get("exit_reason", "sell signal")
+            out.append(cur)
+            cur = None
+        prev = (ts, row)
+    if cur is not None:
+        out.append(cur)
+    return out

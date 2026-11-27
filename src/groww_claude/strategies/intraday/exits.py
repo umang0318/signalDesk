@@ -20,12 +20,21 @@ MIN_STOP_BP = 5
 
 @dataclass(frozen=True)
 class Bracket:
-    target_bp: float
+    target_bp: float  # used when target_rr is 0
     stop_cap_bp: float  # the stop is never further than this below the entry
     first_entry: time
     last_entry: time
     square_off_bar: time  # the candle at whose close everything is squared off
     square_off_label: str
+    # Target as a multiple of the stop distance (2.0 = risk:reward 1:2). 0 = use target_bp.
+    target_rr: float = 0.0
+
+
+def target_price(entry: float, stop: float, br: Bracket) -> float:
+    """Target at `target_rr` x the stop distance above the entry, else `target_bp` above it."""
+    if br.target_rr > 0:
+        return round(entry + br.target_rr * (entry - stop), 2)
+    return round(entry * (1 + br.target_bp / 10_000), 2)
 
 
 def stop_price(entry: float, stop_ref: float, cap_bp: float) -> float:
@@ -96,7 +105,7 @@ def walk(
         q = risk.quantity(entry, stop)
         if q <= 0:
             continue
-        target = round(entry * (1 + br.target_bp / 10_000), 2)
+        target = target_price(entry, stop, br)
         signal[i], qty[i] = BUY, q
         stop_col[i], target_col[i], in_trade[i] = stop, target, True
         pos, entries = (entry, stop, target), entries + 1

@@ -6,7 +6,8 @@ risk limits. Built from the reusable pieces in `strategies/intraday/`.
 2. Filter     longs only while the index is above its VWAP or its 20-EMA.
 3. Entry      pluggable (`intraday.entries`): VWAP pullback (default) or
               opening-range break with volume.
-4. Exit       target of 15-25 bp; stop at the pullback low or VWAP, never more than
+4. Exit       target at 2x the stop distance (risk:reward 1:2; or a fixed bp target);
+              stop at the pullback low or VWAP, never more than
               ~25 bp away; forced square-off at 15:15. Intraday only, never carried
               to delivery.
 5. Risk       per-trade loss limit (sizes the trade), per-stock fill cap (entries per
@@ -52,8 +53,9 @@ class VwapReins(Strategy):
     description = (
         "Long-only intraday. Trades liquid watchlist stocks with high relative volume, only "
         "while the index is above its VWAP or 20-EMA. Entry: a VWAP pullback (or, if "
-        "chosen, an opening-range break with volume). Exit at a 15-25 bp target, a stop at "
-        "the pullback low or VWAP capped at ~25 bp, or the 15:15 square-off. Each trade is "
+        "chosen, an opening-range break with volume). Exit at a target 2x the stop distance "
+        "(1:2), a stop at the pullback low or VWAP capped at ~25 bp, or the 15:15 square-off. "
+        "Each trade is "
         "sized to the per-trade loss limit; per-stock and daily loss caps apply. Alerts only."
     )
     indicators = [
@@ -105,7 +107,24 @@ class VwapReins(Strategy):
         Param("last_entry_time", "Last entry candle", "14:45", "time"),
         *entry_params(),
         # Exit
-        Param("target_bp", "Target (bp)", 20.0, "float", 5, 100, help="15-25 bp is the plan."),
+        Param(
+            "target_mode",
+            "Target",
+            "rr",
+            "choice",
+            choices=(("rr", "Multiple of stop distance"), ("bp", "Fixed bp")),
+        ),
+        Param(
+            "target_rr",
+            "Target ÷ stop distance (x)",
+            2.0,
+            "float",
+            0.5,
+            10,
+            help="With 'Multiple of stop distance': target = entry + this x (entry − stop). "
+            "2 = risk:reward 1:2.",
+        ),
+        Param("target_bp", "Target (bp)", 20.0, "float", 5, 100, help="Used with 'Fixed bp'."),
         Param("stop_basis", "Stop at", "pullback_low", "choice", choices=STOP_BASES),
         Param(
             "stop_cap_bp",
@@ -196,6 +215,9 @@ class VwapReins(Strategy):
         exit_by = self.settings["square_off_time"]
         return Bracket(
             target_bp=float(self.settings["target_bp"]),
+            target_rr=(
+                float(self.settings["target_rr"]) if self.settings["target_mode"] == "rr" else 0.0
+            ),
             stop_cap_bp=float(self.settings["stop_cap_bp"]),
             first_entry=_hhmm(self.settings["first_entry_time"]),
             last_entry=_hhmm(self.settings["last_entry_time"]),

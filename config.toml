@@ -77,6 +77,8 @@ format = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
 # "vwap_pullback" (default) or "orb_volume" (opening-range break with volume)
 entry = "vwap_pullback"
 # index_symbol = "NSE_NIFTY"
+# target_mode = "rr"       # "rr": target = target_rr x stop distance; "bp": fixed target_bp
+# target_rr = 2.0
 # target_bp = 20
 # max_loss_per_trade = 1000
 # daily_loss_cap = 3000

@@ -11,6 +11,8 @@
   td .row { gap:4px; flex-wrap:nowrap; justify-content:flex-end; }
   td button { padding:2px 8px; font-size:12px; }
   form.editing { outline:2px solid var(--accent); outline-offset:6px; border-radius:8px; }
+  #upload-status progress { width:100%; max-width:480px; height:14px; }
+  #upload-status .counts { display:flex; gap:14px; flex-wrap:wrap; margin:6px 0; font-variant-numeric:tabular-nums; }
 </style>
 {% endblock %}
 {% block body %}
@@ -35,6 +37,20 @@
       <button type="button" id="cancel" hidden>Cancel edit</button>
     </form>
     <p id="err" class="err"></p>
+  </section>
+
+  <section class="wide" id="upload-section">
+    <h2>Upload entries <span class="muted" style="font-weight:400">CSV with columns date, time, symbol, side, quantity, price, product, strategy, notes.
+      Runs in the background. Only complete, valid rows are saved (each row on its own), the rest are listed with the reason.</span></h2>
+    <form id="upload" class="row">
+      <label class="field">CSV file<input type="file" name="file" accept=".csv,.txt,text/csv" required></label>
+      <label class="field" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" name="skip_duplicates" value="1" checked>
+        Skip rows already in the journal</label>
+      <button class="primary" id="upload-btn">Upload</button>
+      <a href="/api/journal/imports/template.csv">Download template</a>
+    </form>
+    <p id="upload-err" class="err"></p>
+    <div id="upload-status" hidden></div>
   </section>
 
   <section class="wide"><h2>Summary</h2><div id="summary" class="muted">Loading…</div></section>
@@ -147,5 +163,55 @@ document.querySelector("main").addEventListener("click", async (e) => {
   }
 });
 load();
+
+// ---- CSV upload: start a background job, then poll it until it finishes.
+const upForm = $("#upload");
+let pollTimer = null;
+function renderUpload(j) {
+  const box = $("#upload-status"); box.hidden = false; box.dataset.job = j.id;
+  const c = j.counts || {};
+  const done = j.finished;
+  const label = {queued: "Waiting", running: "Uploading", done: "Finished", failed: "Stopped", cancelled: "Cancelled"}[j.status] || j.status;
+  const issues = j.issues || [];
+  box.innerHTML = `<p><b>${esc(label)}</b> · ${esc(j.label)} ${j.total != null ? `· row ${j.processed} of ${j.total}` : ""}
+      ${done ? "" : `<button type="button" id="upload-cancel">Cancel</button>`}</p>
+    <progress max="100" value="${j.percent ?? 0}"></progress>
+    <div class="counts"><span class="pos">Imported ${c.imported || 0}</span><span class="neg">Rejected ${c.rejected || 0}</span>
+      <span class="muted">Already in journal ${c.duplicates || 0}</span><span class="muted">Blank ${c.blank || 0}</span></div>
+    ${j.message ? `<p class="${j.status === "failed" ? "err" : "muted"}">${esc(j.message)}</p>` : ""}
+    ${done && issues.length ? `<p><a href="/api/journal/imports/${esc(j.id)}/rejected.csv">Download rejected rows</a> (with the reason, fix and upload again)${j.issues_truncated ? `. Showing the first ${issues.length} of ${j.issue_count}.` : ""}</p>
+      <div class="table-wrap"><table><thead><tr><th>Line</th><th class="l">Reason</th><th class="l">Row</th></tr></thead><tbody>
+      ${issues.slice(0, 200).map(i => `<tr><td>${i.line}</td><td class="l neg">${esc(i.reason)}</td>
+        <td class="l muted" style="white-space:normal">${esc(i.cells.join(", "))}</td></tr>`).join("")}</tbody></table></div>` : ""}`;
+  $("#upload-btn").disabled = !done;
+}
+async function poll(id) {
+  clearTimeout(pollTimer);
+  const {data, error} = await api(`/api/journal/imports/${id}`);
+  if (error) { $("#upload-err").textContent = error; $("#upload-btn").disabled = false; return; }
+  renderUpload(data);
+  if (!data.finished) pollTimer = setTimeout(() => poll(id), 600);
+  else load();
+}
+upForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = new FormData(upForm);
+  if (!upForm.skip_duplicates.checked) fd.set("skip_duplicates", "0");
+  $("#upload-err").textContent = ""; $("#upload-btn").disabled = true;
+  const r = await api("/api/journal/imports", {method: "POST", body: fd});
+  if (r.error) { $("#upload-err").textContent = r.error; $("#upload-btn").disabled = false; return; }
+  upForm.file.value = "";
+  poll(r.data.id);
+});
+$("#upload-status").addEventListener("click", async (e) => {
+  if (e.target.id !== "upload-cancel") return;
+  const id = $("#upload-status").dataset.job;
+  if (id) await api(`/api/journal/imports/${id}/cancel`, {method: "POST"});
+});
+// Coming back to the page while an upload runs picks it up again.
+api("/api/journal/imports").then(({data}) => {
+  const running = (data || []).find(j => !j.finished);
+  if (running) poll(running.id);
+});
 </script>
 {% endblock %}

@@ -80,6 +80,7 @@
   {% for s in nav_strategies %}
     <a href="/strategies/{{ s.slug }}" class="{{ 'active' if page == s.slug }}">{{ s.name }}</a>
   {% endfor %}
+  <a href="/compare" class="{{ 'active' if page == 'compare' }}">Compare strategies</a>
   <div class="group">Analysis</div>
   <a href="/backtest" class="{{ 'active' if page == 'backtest' }}">Backtest</a>
   <a href="/journal" class="{{ 'active' if page == 'journal' }}">Trade journal</a>

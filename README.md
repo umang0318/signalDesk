@@ -14,7 +14,9 @@ A local, **read-only** trading workbench for a Groww account, built with Flask a
 - **Backtest:** run any strategy on a watchlist and date range with 5-minute Groww data
 - **Trade journal:** record each buy and sell separately (partial exits, selling days later),
   see open positions and realised P&L (matched first in, first out), edit any entry, and
-  convert an intraday buy to MTF
+  convert an intraday buy to MTF. Upload a CSV of entries (runs in the background with a
+  progress bar; only complete, valid rows are saved, the rest are listed with the reason
+  and can be downloaded to fix and re-upload; re-uploading skips rows already saved)
 
 ## Setup
 
@@ -188,6 +190,8 @@ src/groww_claude/
   backtest.py        Backtester for any strategy (long, optional shorts)
   charges.py         Trading charges (rates from config.toml)
   journal.py         Trade journal: buy/sell entries, FIFO matching, MTF
+  journal_import.py  Journal CSV upload: row-level validation, one transaction per row
+  jobs.py            Background jobs with progress (used by the journal upload)
   decisions.py       Taken / Not taken records
   watchlist.py       Watchlists
   config.py, db.py, services.py   settings, tables, shared services
@@ -303,7 +307,8 @@ only, never converted to delivery.
    - *Opening-range break + volume*: first close above the first 15 minutes' high, on a
      green candle with volume ≥ 1.5x the average of the previous 10 candles.
    Entries only between 09:30 and 14:45.
-4. **Exit:** target 20 bp (15–25 bp is the plan); stop at the pullback low (or VWAP, or the
+4. **Exit:** target at 2x the stop distance (risk:reward 1:2; set "Target ÷ stop
+   distance", or switch "Target" to a fixed bp target, 20 bp by default); stop at the pullback low (or VWAP, or the
    tighter of the two), moved up to at most 25 bp below the entry; forced square-off at
    15:15 (close of the 15:10 candle). If a candle hits both stop and target, the stop is
    assumed; a gap past a level fills at the open.

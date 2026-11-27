@@ -11,6 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from .broker import ReadOnlyGroww
 from .config import load_settings
 from .db import describe, init_db, make_engine
+from .jobs import JobRunner
 from .live import chart_data, scan  # noqa: F401 - re-exported for callers/tests
 from .marketdata import SOURCES, CandleStore, now_ist
 from .signals import label_signals  # noqa: F401 - re-exported
@@ -35,6 +36,7 @@ class Services:
         self._lock = threading.Lock()
         self._on_init = on_init
         self.clock = now_ist
+        self.jobs = JobRunner()  # background work, e.g. journal uploads
 
     @property
     def Session(self) -> sessionmaker:  # noqa: N802 - reads like a class

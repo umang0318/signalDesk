@@ -27,6 +27,11 @@ def strategy(slug: str):
     return render_template("strategy.html", page=slug, strategy=cls)
 
 
+@bp.get("/compare")
+def compare():
+    return render_template("compare.html", page="compare", strategies=all_strategies())
+
+
 @bp.get("/backtest")
 def backtest():
     return render_template("backtest.html", page="backtest", strategies=all_strategies())
