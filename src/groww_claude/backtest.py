@@ -24,6 +24,7 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 
+from . import trace
 from .charges import ChargeRates, round_trip
 from .marketdata import CandleStore
 from .portfolio import cap_daily_loss_trades
@@ -195,13 +196,27 @@ def load_references(
     frames = {}
     for ref in strategy.reference_symbols():
         try:
-            frames[ref] = store.frame(ref, start, end)
+            with trace.span("references.load", _sym=ref):
+                frames[ref] = store.frame(ref, start, end)
         except Exception as exc:  # noqa: BLE001 - shown per ticker in the UI
             errors[ref] = f"Reference data unavailable: {exc}"
             continue
         if frames[ref].empty:
             errors[ref] = "Reference data unavailable: no candles"
     strategy.use_references(frames)
+
+
+def _backtest_symbol(store, strategy, sym, warm_start, start, end, allow_short):
+    """One ticker's trades, or None when it has no bars. Errors propagate."""
+    bars = store.frame(sym, warm_start, end)
+    if bars.empty:
+        return None
+    with trace.span("strategy.compute", _slug=strategy.slug, bars=len(bars)):
+        df = strategy.compute(bars)
+    with trace.span("backtest.simulate") as sp:
+        trades = simulate(sym, df, strategy, start, allow_short)
+        sp["trades"] = len(trades)
+    return trades
 
 
 def run_backtest(
@@ -229,15 +244,17 @@ def run_backtest(
     per_symbol, all_trades, errors = [], [], {}
     load_references(store, strategy, warm_start, end, errors)
     for sym in symbols:
-        try:
-            bars = store.frame(sym, warm_start, end)
-        except Exception as exc:  # noqa: BLE001 - shown per ticker in the UI
-            errors[sym] = str(exc)
-            continue
-        if bars.empty:
+        with trace.span("backtest.symbol", _sym=sym) as sp:
+            try:
+                trades = _backtest_symbol(store, strategy, sym, warm_start, start, end, allow_short)
+            except Exception as exc:  # noqa: BLE001 - shown per ticker in the UI
+                errors[sym] = str(exc)
+                sp["result"] = "error"
+                continue
+            sp["trades"] = len(trades) if trades is not None else None
+        if trades is None:
             errors[sym] = "No candles returned for this period"
             continue
-        trades = simulate(sym, strategy.compute(bars), strategy, start, allow_short)
         if rates is not None:
             apply_charges(trades, rates)
         all_trades.extend(trades)

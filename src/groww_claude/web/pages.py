@@ -6,7 +6,10 @@ from datetime import date
 
 from flask import Blueprint, abort, render_template
 
+from ..forecast import all_models
+from ..forecast.page import PAGE_PARAMS, model_param
 from ..strategies import all_strategies, get_strategy
+from .common import svc
 
 bp = Blueprint("pages", __name__)
 
@@ -30,6 +33,17 @@ def strategy(slug: str):
 @bp.get("/compare")
 def compare():
     return render_template("compare.html", page="compare", strategies=all_strategies())
+
+
+@bp.get("/next-open")
+def next_open():
+    return render_template(
+        "next_open.html",
+        page="next-open",
+        models=all_models(),
+        page_params=[model_param(), *PAGE_PARAMS],
+        defaults=svc().settings.next_open_defaults,
+    )
 
 
 @bp.get("/backtest")

@@ -65,7 +65,7 @@
     <div id="chart-legend" class="muted" style="font-size:12px;margin-top:8px"></div>
   </section>
   <section class="wide">
-    <h2>Alerts on the latest session</h2>
+    <h2>Today's alerts</h2>
     <div id="alerts" class="muted">No alerts yet.</div>
   </section>
 </main>
@@ -117,7 +117,7 @@ async function runScan() {
   $("#checked").textContent = `Checked ${data.checked_at.slice(11, 16)} IST` + (data.source === "sample" ? " · sample data" : "")
     + ` · ${data.data_stats.requests} API request(s)`;
   const nHidden = (data.hidden_short || []).length;
-  $("#asof").textContent = (data.as_of ? `latest session ${data.as_of}` : "")
+  $("#asof").textContent = (data.as_of ? `session ${data.as_of}` : "")
     + (nHidden ? ` · ${nHidden} ticker(s) on the short-sell side hidden` : "");
   const tiles = $("#tiles"); tiles.className = "tiles"; lastTiles = data.tiles;
   tiles.innerHTML = data.tiles.map(t => {
@@ -133,7 +133,8 @@ async function runScan() {
         <button type="button" data-taken="1" class="${t.taken === true ? "on yes" : ""}">${t.taken === true ? "✓ " : ""}Taken</button>
         <button type="button" data-taken="0" class="${t.taken === false ? "on no" : ""}">${t.taken === false ? "✗ " : ""}Not taken</button>
       </div>
-    </div>`;}).join("") || (nHidden ? '<span class="muted">All tickers are on the short-sell side. Tick "Show short-sell calls" to see them.</span>' : '<span class="muted">This watchlist is empty.</span>');
+    </div>`;}).join("") || ((data.waiting || []).length ? '<span class="muted">No candles yet today. Tickers appear once today\'s first 5-minute candle closes; the previous session isn\'t carried over.</span>'
+      : nHidden ? '<span class="muted">All tickers are on the short-sell side. Tick "Show short-sell calls" to see them.</span>' : '<span class="muted">This watchlist is empty.</span>');
   $("#errors").innerHTML = Object.entries(data.errors).map(([s, e]) => `${esc(s)}: ${esc(e)}`).join("<br>")
     + (data.notes || []).map(n => `<div class="muted">${esc(n)}</div>`).join("");
   $("#alerts").className = "";
@@ -153,7 +154,7 @@ async function runScan() {
     </tbody></table></div>
     <p class="muted" style="font-size:12px;margin:8px 0 0">Alerts are saved and never removed. A buy and the sell (exit) that follows it
       share one row, greyed out once complete. Charges are Groww's intraday charges from config.toml; open buys are valued at the latest price.</p>`
-    : '<span class="muted">No alerts on the latest session.</span>';
+    : '<span class="muted">No alerts today.</span>';
   for (const a of data.alerts) {
     const key = `${a.symbol}|${a.time}|${a.signal}`;
     if (!seen.has(key) && !firstScan) {

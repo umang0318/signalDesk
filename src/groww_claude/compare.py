@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 
+from . import trace
 from .backtest import run_backtest
 from .charges import ChargeRates
 from .live import scan
@@ -137,14 +138,15 @@ def run_compare(
     reports: dict[str, dict] = {}
     out_runs = []
     for run in runs:
-        if mode == "session":
-            found, errors, meta = _session_report(
-                store, run.strategy, symbols, include_shorts, rates
-            )
-        else:
-            found, errors, meta = _range_report(
-                store, run.strategy, symbols, start, end, include_shorts, rates
-            )
+        with trace.span("compare.run", _key=run.key, mode=mode, symbols=len(symbols)):
+            if mode == "session":
+                found, errors, meta = _session_report(
+                    store, run.strategy, symbols, include_shorts, rates
+                )
+            else:
+                found, errors, meta = _range_report(
+                    store, run.strategy, symbols, start, end, include_shorts, rates
+                )
         reports[run.key] = found
         out_runs.append(
             {

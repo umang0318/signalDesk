@@ -126,3 +126,6 @@ VWAP Reins:
 
 === 27. 2026-11-26 11:00 ===
 In VWAP Reins target to be 2x of SL
+
+=== 28. 2026-11-27 09:44 ===
+add a new strategy page as prediction for next day which runs backtest data apply analysis based on the past 30 days of daily 5 min candle data and try to predict opening price with +-0.05% of predictability

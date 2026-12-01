@@ -162,6 +162,20 @@ The Groww API key, secret and anything that looks like an access token are maske
 `***` before any line is written. In code, every module just uses
 `log = logging.getLogger(__name__)`; `logging_setup.py` decides where it goes.
 
+## Debugging and trace mode
+
+```bash
+GROWW_TRACE=1 uv run groww-claude                     # every stage of every request, timed
+GROWW_TRACE=1 GROWW_TRACE_SQL=1 uv run groww-claude   # plus each SQL statement
+```
+
+Each request prints as an indented tree tagged `[req N]`: route, DB connect, cache status /
+download / write / read, Groww login and API calls (with rate-limit wait), strategy compute,
+signal labelling, alerts, template render, with durations. Also settable as `[debug] trace`
+in `config.toml`; off by default. [DEBUGGING.md](DEBUGGING.md) walks through the whole flow
+from startup to response with file:line references, and covers VS Code (`.vscode/launch.json`),
+PyCharm and `breakpoint()` debugging. `python -m groww_claude` runs the server too.
+
 ## Dev
 
 ```bash
@@ -182,6 +196,11 @@ src/groww_claude/
     intraday/            reusable pieces: indicators (VWAP, EMA, opening range, relative
                          volume, turnover), entries (pluggable registry), exits (target /
                          stop / square-off walker), risk (per-trade sizing, per-stock caps)
+  forecast/          Next-day open forecast (not a strategy, no signals): models registry
+                     (__init__.py, base.py OpenModel), features.py (one row per session),
+                     models.py (previous close, last-30-min VWAP, median gap, ridge),
+                     walkforward.py (walk-forward backtest + hit-rate/error stats),
+                     service.py (run over tickers), page.py (page settings)
   portfolio.py       Rules across tickers (daily loss cap), used by backtests and live scans
   marketdata.py      Candle sources (registry) + database cache (incremental downloads)
   broker.py          Read-only Groww client: rate limits per request type, retries
@@ -320,6 +339,36 @@ only, never converted to delivery.
 
 To add another entry: subclass `EntrySignal` in `strategies/intraday/entries.py` and
 decorate it with `@register_entry`; it appears in the dropdown automatically.
+
+## Next-day open
+
+`/next-open` (sidebar, Analysis). For each ticker it predicts the **next session's opening
+price** from 5-minute candles only, and backtests that prediction walk-forward.
+
+- **Data**: the last `window_days` closed sessions (default 30) train each prediction.
+  Today counts as closed only after 15:30 IST; before that, the forecast is for today's open
+  and the actual open is shown next to it.
+- **Models** (dropdown; all are scored side by side):
+  *Previous close* (baseline: open = last price), *Last-30-min VWAP* (close to NSE's official
+  close), *Close + median gap*, and *Ridge regression on gap* (default): the overnight gap
+  fitted on end-of-day features (session return, last 30 minutes' return, close vs VWAP and
+  vs last-30-min VWAP, close position in the day's range, the session's own opening gap),
+  refitted each day with ridge shrinkage and clipped to gaps seen in training.
+- **Backtest**: for each of the last `test_days` sessions (default 30), the model sees only
+  the window before it, predicts, and is scored against the real open. Reported: hit rate
+  within ±`tolerance_pct` (default **0.05%**) and at ±0.1/0.25/0.5/1%, mean / median / 80th
+  percentile absolute error, bias, gap-direction accuracy, and how each model compares with
+  the previous-close baseline. Per ticker, a "typical miss" band comes from its own errors.
+- **Honesty**: overnight gaps come mostly from news and global markets after the close,
+  which candles can't see, so expect ±0.05% (a few price ticks) to be hit rarely; the page
+  says so in a verdict line. Picking the model that tops the comparison table is itself
+  fitting; check it on another period. Sample data proves the logic, not the accuracy.
+- **Defaults** in `config.toml` `[next_open]` (`model`, `window_days`, `test_days`,
+  `tolerance_pct`, `ridge_lambda`). Adding a model: subclass `forecast.base.OpenModel`,
+  implement `predict(train, today) -> price`, decorate with `@register_model` in any module
+  of `forecast/`. It appears in the dropdown and the comparison automatically.
+- API: `POST /api/next-open` `{"watchlist" | "symbols", "source", "params": {...}}`.
+  Read-only: no orders, nothing saved.
 
 ## Backtest charges
 

@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from flask import Blueprint, request
 
 from .. import alerts as alert_store
-from .. import decisions
+from .. import decisions, trace
 from .. import watchlist as wl
 from ..backtest import run_backtest
 from ..live import chart_data, scan
@@ -49,7 +49,7 @@ def strategy_scan(slug: str):
     shorts = flag(request.args.get("show_shorts"))
     if data["as_of"]:
         day = date.fromisoformat(data["as_of"])
-        with services.Session.begin() as s:
+        with services.Session.begin() as s, trace.span("alerts.sync", day=day):
             # Save new/updated alerts; they're never deleted.
             alert_store.sync(
                 s,
@@ -79,7 +79,7 @@ def strategy_scan(slug: str):
                 rates=services.settings.charges,
             )
     data.pop("hidden_tiles", None)
-    with services.Session() as s:
+    with services.Session() as s, trace.span("decisions.attach"):
         decisions.attach_to_tiles(s, slug, data)
     now = services.clock()
     data["market_open"] = is_market_open(now)

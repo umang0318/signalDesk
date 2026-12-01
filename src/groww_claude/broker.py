@@ -15,6 +15,7 @@ from collections import deque
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from . import trace
 from .config import Credentials
 from .logging_setup import redactor
 
@@ -146,7 +147,8 @@ class ReadOnlyGroww:
                     # Make sure these can never appear in any log line.
                     redactor.add_secret(creds.api_key)
                     redactor.add_secret(creds.api_secret)
-                    self._client = self._factory(creds)
+                    with trace.span("groww.login", _note="new access token (GrowwAPI)"):
+                        self._client = self._factory(creds)
                     log.info("Logged in to Groww (new access token)")
                 except Exception as exc:  # noqa: BLE001
                     self._client = None
@@ -160,10 +162,13 @@ class ReadOnlyGroww:
         rate_retries = 0
         while True:
             client = self._get_client()
+            waited = time.monotonic()
             self._acquire(category)
             started = time.monotonic()
             try:
-                result = getattr(client, name)(*args, **kwargs)
+                with trace.span("groww.api", _name=name, _cat=f"[{category}]") as sp:
+                    sp["rate_wait_ms"] = (started - waited) * 1000
+                    result = getattr(client, name)(*args, **kwargs)
                 log.debug(
                     "Groww %s [%s] ok in %.0f ms %s",
                     name,

@@ -68,6 +68,7 @@ Env vars override: `DATABASE_URL`, `DATA_SOURCE`, `FLASK_PORT`, `GROWW_RATE_LIMI
 | `[groww.limits]` | per request type `[per_second, per_minute]`: `auth` [5,30], `live_data` [10,300], `non_trading` [20,500], `historical` [3,100] (historical isn't documented by Groww; conservative) |
 | `[charges]` | Groww intraday equity: `brokerage_pct` 0.1 (max ₹20, min ₹5 per order), `stt_sell_pct` 0.025, `stamp_buy_pct` 0.003, `exchange_nse_pct` 0.00307, `exchange_bse_pct` 0.00375, `sebi_pct` 0.0001, `ipft_nse_pct` 0.0001, `gst_pct` 18 (on brokerage+exchange+SEBI+IPFT) |
 | `[strategies."<slug>"]` | default values for that strategy's params (e.g. `vwap-reins` `entry` = `vwap_pullback` / `orb_volume`) |
+| `[debug]` | `trace` false, `trace_sql` false (env `GROWW_TRACE` / `GROWW_TRACE_SQL` win): execution trace, see DEBUGGING.md |
 | `[logging]` | `level` INFO; `console` true; `file` `logs/groww-claude.log` (`""` = off); `max_bytes` 5 MB; `backup_count` 5; `format`; `[logging.levels]` per-logger overrides (`werkzeug` WARNING, `groww_claude.access` INFO) |
 
 ## Architecture / file map
@@ -79,6 +80,9 @@ src/groww_claude/
                        sidebar context; main() configures logging then runs on 127.0.0.1
   config.py            Credentials (keys file / env), Settings from config.toml
   logging_setup.py     dictConfig from [logging]; RedactSecrets filter (shared `redactor`)
+  trace.py             opt-in execution trace: span()/event(), [req N]/[job id] tags,
+                       indented tree with timings; optional SQL; off = no hooks
+  __main__.py          `python -m groww_claude` (debuggers; .vscode/launch.json)
   broker.py            ReadOnlyGroww: read-only SDK wrapper, RateLimiter (rolling 1s/60s
                        windows + pause), per-type limiters (CATEGORY_OF), retry on rate
                        limit with backoff, re-login once on 401, sanitised BrokerError
@@ -115,6 +119,11 @@ src/groww_claude/
                        same tickers; union / intersection / only-in / missed-by / matrix /
                        pairwise overlap of reported tickers (latest-session calls or
                        backtest trades in a range). Saves nothing.
+  forecast/            Next-day open forecast (analysis, no signals): OpenModel registry
+                       (`@register_model`, auto-discovered), features.daily_table (one row
+                       per closed session + next_open/gap), models.py (prev_close, vwap30,
+                       median_gap, ridge_gap), walkforward.py (walk_forward, summarize,
+                       LADDER), service.run_forecast, page.py (PAGE_PARAMS, model_param)
   decisions.py         Taken/Not taken: record (upsert/clear), listing, attach_to_tiles
   alerts.py            Persistent alerts (table `alerts`, UUID id): sync() inserts/closes,
                        never deletes; for_day() feeds the alerts table; alerted tickers
@@ -127,13 +136,13 @@ src/groww_claude/
                        dashboard, watchlists, strategy (generic per strategy), backtest,
                        journal, error; partials _controls (source select, toggles),
                        _params (strategy params → fields), _chart (candles, volume, markers)
-tests/test_app.py      ~76 tests; tests/test_journal_import.py journal CSV upload; tests/test_vwap_reins.py VWAP Reins + intraday toolkit; (fake broker, SQLite tmp DBs, sample data, frozen clock)
+tests/test_app.py      ~76 tests; tests/test_next_open.py next-day open forecast; tests/test_journal_import.py journal CSV upload; tests/test_vwap_reins.py VWAP Reins + intraday toolkit; (fake broker, SQLite tmp DBs, sample data, frozen clock)
 ```
 
 All JSON APIs return `{"data": …, "error": …}`. Routes: `/`, `/watchlists`,
-`/strategies/<slug>`, `/compare`, `/backtest`, `/journal`; `/api/profile|funds|holdings|positions`,
+`/strategies/<slug>`, `/compare`, `/next-open`, `/backtest`, `/journal`; `/api/profile|funds|holdings|positions`,
 `/api/reconnect`, `/api/watchlists[...]` (+ `/import-account`),
-`/api/strategies/<slug>/scan|chart`, `/api/compare`, `/api/backtest`, `/api/decisions`, `/api/journal[...]`
+`/api/strategies/<slug>/scan|chart`, `/api/compare`, `/api/next-open`, `/api/backtest`, `/api/decisions`, `/api/journal[...]`
 (+ `PUT /<id>`, `POST /<id>/product`).
 
 ## Features and their exact behaviour
@@ -172,9 +181,11 @@ entries per stock per day, no re-entry after a loss (default), never adds to a p
 daily loss cap across tickers (`portfolio.py`). Alerts only; nothing converts to delivery.
 
 **Live strategy page** (one generic template for every strategy): watchlist + data source +
-strategy params; ticker tiles green BUY / red "SELL (exit)" / dashed SHORT; tile state uses
-only today's calls; SHORT tiles and short-sell alerts hidden unless "Show short-sell calls"
-is ticked (off by default, remembered); latest-session alerts table where a BUY and the
+strategy params; ticker tiles green BUY / red "SELL (exit)" / dashed SHORT; **only today's
+session is shown** (`live.session_day`, IST clock): earlier days only warm up indicators, and
+on a new day a ticker with no candle yet today (pre-open, weekend, holiday) gets no tile and is
+listed in `waiting` with a note, so the previous day's tickers/signals never carry over; SHORT tiles and short-sell alerts hidden unless "Show short-sell calls"
+is ticked (off by default, remembered); today's alerts table where a BUY and the
 SELL (exit) after it share one row with gross P&L, estimated Groww charges and net P&L (open
 buys valued at the last price; `live.pair_alerts`). Alerts are saved in the `alerts` table
 (UUID primary key, not shown in the UI) and **never deleted**: an exit updates the same row
@@ -197,11 +208,25 @@ data stats (API requests vs cached days). Charges on shorts: sell leg = entry.
 
 **Compare strategies** (`/compare`, sidebar under Strategies): add any registered strategy
 (several copies allowed, each with its own params, remembered in the browser), pick a
-watchlist or symbols and a mode: *latest session's calls* (ticker reported = buy call on the
-latest session, or a short call if ticked; nothing saved to `alerts`) or *trades in a date
+watchlist or symbols and a mode: *today's calls* (ticker reported = buy call
+today, via the same live scan, or a short call if ticked; nothing saved to `alerts`) or *trades in a date
 range* (ticker reported = at least one backtest trade). Shows union, in-all, only-in-X,
 missed-by-X, a ticker × strategy matrix with filters, a pairwise overlap table and (range)
 backtest totals. New strategies appear automatically.
+
+**Next-day open** (`/next-open`, sidebar under Analysis; `forecast/`): predicts each ticker's
+next opening price from 5-minute candles. Session table: one row per closed session (today
+closed only after 15:30 IST; a session with < 10 bars is skipped); target = next session's
+first-candle open. Walk-forward: each of the last `test_days` (30) sessions is predicted from
+only the previous `window_days` (30) sessions whose gaps were already known, then scored. Hit
+= |predicted / actual − 1| ≤ `tolerance_pct` (0.05%). Reports hit rate at the tolerance and
+0.05/0.1/0.25/0.5/1%, MAE, median, p80, RMSE, bias, gap-direction rate, pooled over tickers,
+for every model side by side (baseline = previous close), plus per-ticker forecast, ±tolerance
+range, "typical miss" band (p50/p80 of its own backtest errors), actual open if already known,
+and a day-by-day table. Default model `ridge_gap` (ridge on standardized FEATURES, lambda 10,
+falls back to median gap with < 10 rows, clipped to training gap range). The UI states plainly
+that ±0.05% is rarely achievable (gaps are driven by after-hours news). Defaults:
+config.toml `[next_open]`. Saves nothing.
 
 **Trade journal**: independent BUY and SELL entries (date, time, ticker, qty, price, product
 INTRADAY/MTF/DELIVERY, strategy, notes). FIFO matching per symbol → open positions (avg
@@ -225,6 +250,12 @@ logins, downloads, scan/backtest summaries, every `/api` request with timing
 (`groww_claude.access`), journal/watchlist/decision changes, retries and errors (with
 traceback for unhandled ones). DEBUG adds each Groww call with timing.
 
+**Debugging**: `GROWW_TRACE=1 uv run groww-claude` logs each stage of startup and every
+request (route, DB connect, cache status/download/write/read, Groww API with rate wait,
+strategy compute, labelling, alerts, render) with timings. DEBUGGING.md walks the full flow
+with file:line refs and debugger setup. New stages: `with trace.span("name", k=v) as sp:`.
+Never pass secrets as attributes.
+
 ## How to extend
 
 - **Strategy**: new file in `strategies/`, subclass `Strategy`, `@register`, set `slug`,
@@ -234,6 +265,9 @@ traceback for unhandled ones). DEBUG adds each Groww call with timing.
   README "Adding a strategy". Subclass an existing strategy for variants.
 - **Data source**: implement `fetch(symbol, start, end) -> list[Bar]` with `name` and
   `max_days_per_request`; `register_source(SourceSpec(name, label, factory, uses_api))`.
+- **Next-open model**: subclass `forecast.base.OpenModel` in a module of `forecast/`,
+  `@register_model`, implement `predict(train, today) -> price` (train = earlier sessions with
+  `gap`; never peek at `today["next_open"]`). Appears in the dropdown and comparison.
 - **Feature/page**: domain module (testable without Flask) + `web/<feature>.py` blueprint
   listed in `web/__init__.py` + template (use `_controls.html` macros).
 

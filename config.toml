@@ -55,6 +55,13 @@ sebi_pct = 0.0001          # SEBI turnover fee, both sides
 ipft_nse_pct = 0.0001      # NSE investor protection fund, both sides
 gst_pct = 18.0             # GST on brokerage + exchange + SEBI + IPFT
 
+[debug]
+# Execution trace: logs every stage of startup and of each request (route -> services ->
+# cache -> Groww API -> strategy -> template) as an indented tree with timings, tagged
+# [req N] per request. Off by default. Env vars win: GROWW_TRACE=1, GROWW_TRACE_SQL=1.
+trace = false
+trace_sql = false                  # also log each SQL statement (never its parameters)
+
 [logging]
 # DEBUG shows every Groww API call with timings; INFO shows logins, downloads, scans,
 # backtests, API requests and changes; WARNING and above shows only problems.
@@ -82,3 +89,12 @@ entry = "vwap_pullback"
 # target_bp = 20
 # max_loss_per_trade = 1000
 # daily_loss_cap = 3000
+
+# Next-day open forecast page (/next-open). Starting values for its form.
+[next_open]
+# "ridge_gap" (default), "prev_close", "vwap30" or "median_gap"
+model = "ridge_gap"
+window_days = 30      # sessions of 5-minute candles each prediction learns from
+test_days = 30        # past sessions scored in the walk-forward backtest
+tolerance_pct = 0.05  # a prediction within this % of the actual open counts as a hit
+# ridge_lambda = 10   # ridge shrinkage (higher = trust the features less)

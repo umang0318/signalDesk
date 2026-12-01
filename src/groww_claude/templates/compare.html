@@ -119,13 +119,13 @@ function renderMatrix(d) {
 function render(d) {
   last = d;
   const n = d.runs.length;
-  const what = (d.mode === "range" ? "was traded at least once in the date range" : "has a buy call on the latest session")
+  const what = (d.mode === "range" ? "was traded at least once in the date range" : "has a buy call today")
     + (d.shorts_included ? (d.mode === "range" ? " (shorts included)" : " (or a short-sell call)") : "");
   const errs = d.runs.flatMap(r => Object.entries(r.errors || {}).map(([s, e]) => `${esc(r.label)} · ${esc(s)}: ${esc(e)}`))
     .concat(d.runs.flatMap(r => (r.notes || []).map(x => `${esc(r.label)}: ${esc(x)}`)));
   const asOf = [...new Set(d.runs.map(r => r.as_of).filter(Boolean))].join(", ");
   $("#out").innerHTML = `
-  <section class="wide"><h2>Summary <span class="muted" style="font-weight:400">${d.source === "sample" ? "sample data" : "Groww data"}${asOf ? ` · latest session ${esc(asOf)}` : ""}</span></h2>
+  <section class="wide"><h2>Summary <span class="muted" style="font-weight:400">${d.source === "sample" ? "sample data" : "Groww data"}${asOf ? ` · session ${esc(asOf)}` : ""}</span></h2>
     <div class="stats">${stat("Tickers scanned", d.symbols_scanned)}${stat("Union (any strategy)", d.union.length)}
       ${stat(n > 1 ? "In all strategies" : "Reported", d.intersection.length, d.intersection.length ? "pos" : "")}
       ${d.runs.map(r => stat(r.label, `${d.counts[r.key]} · ${d.only[r.key].length} only`)).join("")}</div>

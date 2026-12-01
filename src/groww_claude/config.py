@@ -103,6 +103,11 @@ class Settings:
     charges: ChargeRates = field(default_factory=ChargeRates)
     # [strategies.<slug>] tables: default values for that strategy's params.
     strategy_defaults: dict[str, dict] = field(default_factory=dict)
+    # [next_open] table: defaults for the next-day open forecast page.
+    next_open_defaults: dict = field(default_factory=dict)
+    # [debug] table: opt-in execution trace (see trace.py). Env GROWW_TRACE / GROWW_TRACE_SQL win.
+    trace: bool = False
+    trace_sql: bool = False
 
     @property
     def sqlite_url(self) -> str:
@@ -132,6 +137,7 @@ def load_settings(path: Path | None = None) -> Settings:
     if rate <= 0:
         raise ValueError("config.toml: groww.rate_limit_per_second must be greater than 0")
     data = raw.get("data", {})
+    debug = raw.get("debug", {})
     cache_mode = str(data.get("cache_mode", "incremental")).lower()
     if cache_mode not in ("incremental", "refresh"):
         raise ValueError('config.toml: data.cache_mode must be "incremental" or "refresh"')
@@ -174,4 +180,15 @@ def load_settings(path: Path | None = None) -> Settings:
             for slug, vals in (raw.get("strategies") or {}).items()
             if isinstance(vals, dict)
         },
+        next_open_defaults=dict(raw.get("next_open") or {}),
+        trace=_flag("GROWW_TRACE", debug.get("trace", False)),
+        trace_sql=_flag("GROWW_TRACE_SQL", debug.get("trace_sql", False)),
     )
+
+
+def _flag(env: str, configured) -> bool:
+    """An on/off setting: the env var (1/true/yes/on) wins over config.toml."""
+    raw = os.getenv(env)
+    if raw is None:
+        return bool(configured)
+    return raw.strip().lower() in ("1", "true", "yes", "on")

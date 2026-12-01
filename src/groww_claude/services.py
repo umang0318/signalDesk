@@ -8,6 +8,7 @@ import threading
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
+from . import trace
 from .broker import ReadOnlyGroww
 from .config import load_settings
 from .db import describe, init_db, make_engine
@@ -52,7 +53,8 @@ class Services:
         errors = []
         for url in self.db_urls:
             try:
-                session = init_db(make_engine(url))
+                with trace.span("db.connect", _db=describe(url), _note="create tables if missing"):
+                    session = init_db(make_engine(url))
             except OperationalError as exc:
                 errors.append(f"{describe(url)}: " + str(exc.orig).strip().splitlines()[0])
                 continue
@@ -80,6 +82,7 @@ class Services:
         cfg = load_settings()
         src = spec.factory(self.broker)
         max_days = cfg.max_days_per_request if spec.uses_api else None
+        trace.event("services.store", source=source, cache=cfg.cache_mode, max_days=max_days)
         return CandleStore(
             self.Session, src, clock=self.clock, mode=cfg.cache_mode, max_days_per_request=max_days
         )

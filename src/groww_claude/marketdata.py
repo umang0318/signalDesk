@@ -22,6 +22,7 @@ import pandas as pd
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import sessionmaker
 
+from . import trace
 from .broker import ReadOnlyGroww
 from .db import Candle, FetchLog
 
@@ -255,6 +256,13 @@ class CandleStore:
         complete, partial = self._status(symbol, start, end)
         self.stats.days_from_cache += len(complete)
         missing = {d for d in days if d not in complete}
+        trace.event(
+            "cache.status",
+            days=len(days),
+            cached=len(complete),
+            partial=len(partial),
+            missing=len(missing),
+        )
         for run in _runs(days, missing, self.max_days):
             first = run[0]
             resume = partial.get(first)
@@ -275,7 +283,13 @@ class CandleStore:
         if start >= end:
             return
         self.stats.requests += 1
-        bars = [b for b in self.source.fetch(symbol, start, end) if b.ts + BAR <= now]
+        with trace.span(
+            "cache.download",
+            source=self.source.name,
+            _range=f"{start:%Y-%m-%d %H:%M}..{end:%Y-%m-%d %H:%M}",
+        ) as sp:
+            bars = [b for b in self.source.fetch(symbol, start, end) if b.ts + BAR <= now]
+            sp["bars"] = len(bars)
         self.stats.bars_downloaded += len(bars)
         log.info(
             "Downloaded %d candles for %s from %s (%s to %s)",
@@ -286,7 +300,7 @@ class CandleStore:
             end.strftime("%Y-%m-%d %H:%M"),
         )
         self.stats.days_downloaded += len(trading_days(first, last))
-        with self.Session.begin() as s:
+        with self.Session.begin() as s, trace.span("cache.write", bars=len(bars)):
             s.execute(
                 delete(Candle).where(
                     Candle.source == self.source.name,
@@ -323,8 +337,14 @@ class CandleStore:
 
     def frame(self, symbol: str, start: date, end: date) -> pd.DataFrame:
         """Bars between start and end (inclusive), indexed by IST bar-start time."""
+        with trace.span("cache.frame", _sym=symbol, _range=f"{start}..{end}") as sp:
+            df = self._frame(symbol, start, end)
+            sp["rows"] = len(df)
+        return df
+
+    def _frame(self, symbol: str, start: date, end: date) -> pd.DataFrame:
         self.ensure(symbol, start, end)
-        with self.Session() as s:
+        with self.Session() as s, trace.span("cache.read"):
             rows = s.execute(
                 select(Candle.ts, Candle.open, Candle.high, Candle.low, Candle.close, Candle.volume)
                 .where(

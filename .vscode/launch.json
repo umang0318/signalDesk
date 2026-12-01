@@ -1,0 +1,43 @@
+{
+  // Step through SignalDesk in VS Code (Python + Debugpy extensions).
+  // Pick the interpreter in .venv first: Cmd+Shift+P > "Python: Select Interpreter".
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "SignalDesk: run with trace",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "groww_claude",
+      "cwd": "${workspaceFolder}",
+      "env": { "GROWW_TRACE": "1" },
+      "justMyCode": true,
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "SignalDesk: trace + SQL, sample data, throwaway DB",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "groww_claude",
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "GROWW_TRACE": "1",
+        "GROWW_TRACE_SQL": "1",
+        "DATA_SOURCE": "sample",
+        "DATABASE_URL": "sqlite:///${workspaceFolder}/data/debug.db",
+        "FLASK_PORT": "5099"
+      },
+      "justMyCode": true,
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "SignalDesk: debug current test file",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "args": ["-q", "${file}"],
+      "cwd": "${workspaceFolder}",
+      "justMyCode": false,
+      "console": "integratedTerminal"
+    }
+  ]
+}

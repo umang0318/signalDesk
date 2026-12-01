@@ -1226,3 +1226,33 @@ def test_alert_sync_opens_then_closes_same_row():
             rates=None,
         )
     assert row["status"] == "closed" and row["net_pnl"] == 40.0 and row["exit_price"] == 105.0
+
+
+@pytest.mark.parametrize("slug", [s.slug for s in all_strategies()])
+def test_new_day_does_not_show_previous_day_tickers(app, client, slug):
+    """Every strategy's live scan shows only today's session: on a new day, tickers with
+    no candle yet today get no tile, and no signal/alert from the previous day shows."""
+    services = app.extensions["services"]
+    wid = client.get("/api/watchlists").json["data"][0]["id"]
+    url = f"/api/strategies/{slug}/scan?watchlist={wid}&source=sample&show_shorts=1"
+
+    friday = client.get(url).json["data"]  # clock: Fri 2026-11-20 15:45
+    assert friday["as_of"] == "2026-11-20"
+    assert friday["tiles"] or friday["hidden_short"]
+
+    for clock in (datetime(2026, 11, 21, 12, 0), datetime(2026, 11, 23, 9, 10)):
+        services.clock = lambda c=clock: c  # Saturday, then Monday before the first candle
+        data = client.get(url).json["data"]
+        assert data["as_of"] == clock.date().isoformat()
+        assert data["tiles"] == [] and data["hidden_short"] == [] and data["alerts"] == []
+        assert len(data["waiting"]) == 4 and data["notes"]
+
+    services.clock = lambda: datetime(2026, 11, 23, 9, 40)  # Monday, candles from today
+    data = client.get(url).json["data"]
+    assert data["as_of"] == "2026-11-23" and data["waiting"] == []
+    assert len(data["tiles"]) + len(data["hidden_short"]) == 4
+    for t in data["tiles"]:
+        assert t["bar_time"].startswith("2026-11-23")
+        assert t["last_signal"] is None or t["last_signal"]["time"].startswith("2026-11-23")
+        assert t["decision_key"]["trade_date"] == "2026-11-23"
+    assert all(a["time"].startswith("2026-11-23") for a in data["alerts"])

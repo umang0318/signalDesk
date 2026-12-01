@@ -9,6 +9,7 @@ import logging
 import time as _time
 from datetime import date, timedelta
 
+from . import trace
 from .charges import ChargeRates, round_trip
 from .marketdata import CandleStore
 from .portfolio import by_symbol, cap_daily_loss_events
@@ -113,6 +114,43 @@ def pair_alerts(
     return rows
 
 
+def session_day(store: CandleStore) -> date:
+    """The trading session live views show: today (IST, from the store's clock).
+
+    Live pages never fall back to an earlier session. On a new day, before a ticker's
+    first candle of the day has closed (pre-open, weekends, holidays), the ticker is not
+    shown at all, rather than showing the previous day's state and signals. Earlier
+    days stay available through charts and backtests."""
+    return store.clock().date()
+
+
+def _scan_frame(store, strategy, sym, start, today, errors, waiting):
+    """Load one ticker's bars and run the strategy on them; None if it can't be shown."""
+    try:
+        bars = store.frame(sym, start, today)
+    except Exception as exc:  # noqa: BLE001 - surfaced per ticker
+        errors[sym] = str(exc)
+        return None
+    if bars.empty:
+        errors[sym] = "No candles available"
+        return None
+    if bars.index[-1].date() != today:
+        # Nothing from today yet: don't carry the previous session's state over.
+        waiting.append(sym)
+        return None
+    return compute_and_label(strategy, bars)
+
+
+def compute_and_label(strategy: Strategy, bars):
+    """strategy.compute (indicators + raw +1/-1 signals), then label_signals (BUY/SELL/SHORT)."""
+    with trace.span("strategy.compute", _slug=strategy.slug, bars=len(bars)):
+        df = strategy.compute(bars)
+    with trace.span("signals.label") as sp:
+        df["label"] = label_signals(df, strategy)
+        sp["calls"] = int((df["label"] != "").sum())
+    return df
+
+
 def scan(
     store: CandleStore,
     strategy: Strategy,
@@ -120,30 +158,37 @@ def scan(
     show_shorts: bool = False,
     rates: ChargeRates | None = None,
 ) -> dict:
-    """Latest state of every ticker for a live strategy page. Short-sell calls are only
-    included when `show_shorts` is on; they never imply a position."""
-    today = store.clock().date()
+    """Today's state of every ticker for a live strategy page. Short-sell calls are only
+    included when `show_shorts` is on; they never imply a position.
+
+    Only today's session drives what is shown (see `session_day`): earlier days are
+    loaded only to warm up indicators. Tickers with no candle yet today are listed in
+    `waiting` instead of getting a tile."""
+    today = session_day(store)
     started = _time.monotonic()
     start = _warm_start(strategy, today)
     tiles, alerts, events, errors, hidden, hidden_tiles = [], [], [], {}, [], []
+    notes: list[str] = []
+    waiting: list[str] = []
     last_close: dict[str, float] = {}
-    latest_day: date | None = None
+    trace.event(
+        "scan.plan",
+        strategy=strategy.slug,
+        symbols=len(symbols),
+        session=today,
+        warm_from=start,
+        refs=",".join(strategy.reference_symbols()) or None,
+    )
     _load_references(store, strategy, start, today, errors)
     for sym in symbols:
-        try:
-            bars = store.frame(sym, start, today)
-        except Exception as exc:  # noqa: BLE001 - surfaced per ticker
-            errors[sym] = str(exc)
+        with trace.span("scan.symbol", _sym=sym) as sp:
+            df = _scan_frame(store, strategy, sym, start, today, errors, waiting)
+            sp["result"] = "ok" if df is not None else "waiting" if sym in waiting else "error"
+        if df is None:
             continue
-        if bars.empty:
-            errors[sym] = "No candles available"
-            continue
-        df = strategy.compute(bars)
-        df["label"] = label_signals(df, strategy)
         last = df.iloc[-1]
         last_ts = df.index[-1]
-        day = last_ts.date()
-        latest_day = max(latest_day or day, day)
+        day = today
         wanted = df["label"].isin(["BUY", "SELL", "SHORT"] if show_shorts else ["BUY", "SELL"])
         todays = df[(df.index.date == day) & wanted]
         sym_events = [_event(sym, ts, row, strategy) for ts, row in todays.iterrows()]
@@ -159,7 +204,7 @@ def scan(
         #   BUY   - latest call is a buy (or, before any call, price is above the SMA)
         #   SELL  - latest call is an exit of a long bought that day
         #   SHORT - latest call is a short-sell call (or, before any call, price below SMA)
-        # Positions are intraday, so only the latest session's calls count; before the
+        # Positions are intraday, so only today's calls count; before the
         # first call of the day the tile follows price vs the SMA.
         labelled = df.loc[(df["label"] != "") & (df.index.date == day), "label"]
         fallback = "BUY" if int(last["side"]) > 0 else "SHORT"
@@ -178,7 +223,13 @@ def scan(
             continue
         tiles.append(tile)
     # Portfolio rules across tickers (e.g. a daily loss cap), then one alert row per trade.
-    notes: list[str] = []
+    if waiting:
+        notes.append(
+            f"No candles yet today ({today:%a %d %b}) for {len(waiting)} ticker(s); "
+            "they appear once the first 5-minute candle closes (09:20 IST on trading "
+            "days). The previous session's signals are not carried over."
+        )
+    trace.event("scan.portfolio", events=len(events), cap=strategy.daily_loss_cap())
     events, blocked = cap_daily_loss_events(events, strategy.daily_loss_cap())
     if blocked:
         first = min(blocked.values())
@@ -198,11 +249,13 @@ def scan(
     for sym, err in errors.items():
         log.warning("Scan %s: %s skipped: %s", strategy.slug, sym, err)
     log.info(
-        "Scan %s: %d tickers, %d shown, %d short-side hidden, %d alerts, %d API requests, %.1fs",
+        "Scan %s: %d tickers, %d shown, %d short-side hidden, %d waiting, %d alerts, "
+        "%d API requests, %.1fs",
         strategy.slug,
         len(symbols),
         len(tiles),
         len(hidden),
+        len(waiting),
         len(alerts),
         store.stats.requests,
         _time.monotonic() - started,
@@ -215,7 +268,8 @@ def scan(
         "alerts": alerts,
         "errors": errors,
         "notes": notes,
-        "as_of": latest_day.isoformat() if latest_day else None,
+        "waiting": waiting,
+        "as_of": today.isoformat(),
     }
 
 
@@ -229,8 +283,7 @@ def chart_data(
 ) -> dict:
     warm = _warm_start(strategy, start)
     _load_references(store, strategy, warm, end, {})
-    df = strategy.compute(store.frame(symbol, warm, end))
-    df["label"] = label_signals(df, strategy)
+    df = compute_and_label(strategy, store.frame(symbol, warm, end))
     df = df[df.index.date >= start]
 
     def epoch(ts) -> int:  # lightweight-charts wants UTC seconds; we label bars in IST

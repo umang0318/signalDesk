@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+{% import "_controls.html" as ui with context %}
+{% block title %}Next-day open · {{ app_name }}{% endblock %}
+{% macro field(p, model=None) -%}
+{% set val = defaults.get(p.name, p.default) %}
+<label class="field" title="{{ p.help }}" {% if model %}data-model="{{ model }}"{% endif %}>{{ p.label }}
+  {% if p.kind == 'choice' %}
+  <select name="{{ p.name }}" {% if p.name == 'model' %}id="model"{% endif %} style="width:210px">
+    {% for v, lab in p.choices %}<option value="{{ v }}" {% if v == val %}selected{% endif %}>{{ lab }}</option>{% endfor %}
+  </select>
+  {% else %}
+  <input name="{{ p.name }}" value="{{ val }}" type="number" step="{{ '1' if p.kind == 'int' else 'any' }}"
+    {% if p.min is not none %}min="{{ p.min }}"{% endif %} {% if p.max is not none %}max="{{ p.max }}"{% endif %} style="width:130px">
+  {% endif %}
+</label>
+{%- endmacro %}
+{% block head %}
+<style>
+  .stats { display:grid; gap:10px; grid-template-columns:repeat(auto-fill, minmax(160px, 1fr)); }
+  .stat { border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .stat .k { font-size:12px; color:var(--muted); } .stat .v { font-size:18px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .verdict { border-left:4px solid var(--accent); padding:8px 12px; background:var(--bg); border-radius:6px; }
+  .ladder { display:grid; gap:6px; max-width:560px; }
+  .ladder .r { display:grid; grid-template-columns:70px 1fr 56px; gap:8px; align-items:center; font-size:13px; }
+  .ladder .bar { height:12px; border-radius:6px; background:var(--line); overflow:hidden; }
+  .ladder .bar > i { display:block; height:100%; background:var(--accent); }
+  .ladder .r.chosen { font-weight:600; }
+  tr.pick { cursor:pointer; } tr.pick.on td { background:var(--bg); }
+  td.hit { color:var(--good); font-weight:600; } td.miss { color:var(--muted); }
+</style>
+{% endblock %}
+{% block body %}
+<header><h1>Next-day open</h1>
+  <span class="muted">Predict each ticker's next opening price from its last 5-minute candles, and see how often that prediction would have landed inside your tolerance.</span></header>
+<main>
+  <section class="wide">
+    <form id="fc" class="row">
+      <label class="field">Watchlist<select name="watchlist" id="watchlist"></select></label>
+      <label class="field">or symbols<input name="symbols" placeholder="RELIANCE, INFY" style="width:180px"></label>
+      {{ ui.source_select() }}
+      {% for p in page_params %}{{ field(p) }}{% endfor %}
+      {% for m in models %}{% for p in m.params %}{{ field(p, m.slug) }}{% endfor %}{% endfor %}
+      <button class="primary" id="run">Predict and backtest</button>
+    </form>
+    <p class="muted" style="font-size:12px;margin:8px 0 0">Analysis only: no orders, nothing saved. Walk-forward backtest:
+      every past prediction was made using only the sessions before it, so the hit rate is what you would really have seen.</p>
+  </section>
+  <div id="out" style="display:contents"></div>
+</main>
+{% for m in models %}<template data-model="{{ m.slug }}" data-desc="{{ m.description }}"></template>{% endfor %}
+{% endblock %}
+{% block scripts %}
+<script>
+const form = $("#fc");
+const short = (s) => s.replace(/^NSE_/, "");
+const pct = (v, d=3) => v == null ? "—" : `${v.toFixed(d)}%`;
+const signed = (v, d=3) => v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(d)}%`;
+const stat = (k, v, help="") => `<div class="stat" title="${esc(help)}"><div class="k">${esc(k)}</div><div class="v">${v}</div></div>`;
+const descs = Object.fromEntries([...document.querySelectorAll("template[data-model]")].map(t => [t.dataset.model, t.dataset.desc]));
+let last = null, picked = null;
+
+function syncModel() {
+  const m = $("#model").value;
+  document.querySelectorAll("[data-model]").forEach(el => { if (el.tagName === "LABEL") el.style.display = el.dataset.model === m ? "" : "none"; });
+}
+
+function ladder(d, s) {
+  return `<div class="ladder">${d.ladder.map(b => {
+    const v = s.ladder[b] ?? 0;
+    return `<div class="r ${Number(b) === d.tolerance_pct ? "chosen" : ""}"><span>±${esc(b)}%</span>
+      <span class="bar"><i style="width:${Math.min(100, v)}%"></i></span><span>${v}%</span></div>`;
+  }).join("")}</div>`;
+}
+
+function detail(sym) {
+  const p = last.symbols.find(x => x.symbol === sym); if (!p) return "";
+  return `<section class="wide" id="detail"><h2>${esc(short(sym))}: day by day <span class="muted" style="font-weight:400">${esc(last.model.name)}</span></h2>
+    <p class="muted" style="font-size:12px;margin:0 0 8px">${esc(p.verdict)}</p>
+    <div class="table-wrap"><table><thead><tr><th>Close of</th><th>Open of</th><th>Close ₹</th><th>Predicted ₹</th>
+      <th>Actual open ₹</th><th>Error</th><th>Actual gap</th><th>Predicted gap</th><th>Within ±${d3(last.tolerance_pct)}%</th></tr></thead><tbody>
+    ${p.rows.slice().reverse().map(r => `<tr><td>${esc(r.date)}</td><td>${esc(r.target_date)}</td><td>${fmt(r.close)}</td><td>${fmt(r.predicted)}</td>
+      <td>${fmt(r.actual)}</td><td data-sort-value="${Math.abs(r.error_pct)}">${signed(r.error_pct)}</td><td>${signed(r.actual_gap_pct)}</td>
+      <td>${signed(r.predicted_gap_pct)}</td><td class="${r.hit ? "hit" : "miss"}">${r.hit ? "Yes" : "No"}</td></tr>`).join("")}
+    </tbody></table></div></section>`;
+}
+const d3 = (v) => String(+v.toFixed(3));
+
+function render(d) {
+  last = d;
+  const o = d.overall, tol = d3(d.tolerance_pct);
+  const errs = Object.entries(d.errors || {}).map(([s, e]) => `${esc(short(s))}: ${esc(e)}`);
+  const base = d.comparison.find(c => c.slug === "prev_close");
+  $("#out").innerHTML = `
+  <section class="wide"><h2>How good is it? <span class="muted" style="font-weight:400">${d.source === "sample" ? "sample data (proves the logic, not the accuracy)" : "Groww data"} · ${esc(d.model.name)} · ${d.window}-session window</span></h2>
+    <div class="verdict">${esc(d.verdict)}</div>
+    <div class="stats" style="margin-top:10px">
+      ${stat(`Within ±${tol}%`, o.days ? `${o.hit_rate}%` : "—", "Share of backtest predictions within the tolerance of the actual open, all tickers pooled")}
+      ${stat("Predictions scored", `${o.days}`, "Ticker-sessions in the walk-forward backtest")}
+      ${stat("Average error", pct(o.mae_pct), "Mean absolute % error vs the actual open")}
+      ${stat("Typical error (median)", pct(o.median_ae_pct))}
+      ${stat("80% of errors within", pct(o.p80_ae_pct))}
+      ${stat("Average actual gap", pct(o.avg_abs_gap_pct), "How far the open moved from the previous close, on average")}
+      ${stat("Gap direction right", o.direction_rate == null ? "—" : `${o.direction_rate}%`, "Up vs down, when both the prediction and the actual moved")}
+      ${stat("Bias", signed(o.bias_pct), "Positive = predictions were too high on average")}
+    </div>
+    <p class="muted" style="font-size:12px;margin:10px 0 0">${esc(d.note)} ±${tol}% of a ₹1,000 stock is ₹${fmt(1000 * d.tolerance_pct / 100)}${d.tolerance_pct <= 0.05 ? ", only a few price ticks" : ""}.</p>
+    ${errs.length ? `<p class="err">${errs.join("<br>")}</p>` : ""}
+  </section>
+  <section class="wide"><h2>Hit rate by tolerance</h2>${o.days ? ladder(d, o) : '<span class="muted">No backtest days.</span>'}</section>
+  <section class="wide"><h2>Model comparison <span class="muted" style="font-weight:400">same sessions, all tickers pooled</span></h2>
+    <div class="table-wrap"><table><thead><tr><th class="l">Model</th><th>Days</th><th>±${tol}%</th>
+      ${d.ladder.filter(b => Number(b) !== d.tolerance_pct && Number(b) > d.tolerance_pct).map(b => `<th>±${esc(b)}%</th>`).join("")}
+      <th>Avg error</th><th>Median</th><th>Bias</th><th>Direction</th><th title="How much lower the average error is than just using the previous close (percentage points)">Error vs previous close</th></tr></thead><tbody>
+    ${d.comparison.map(c => `<tr class="${c.slug === d.model.slug ? "pick on" : ""}"><td class="l" title="${esc(c.description)}">${esc(c.name)}</td><td>${c.days}</td>
+      <td>${c.hit_rate ?? "—"}%</td>
+      ${d.ladder.filter(b => Number(b) !== d.tolerance_pct && Number(b) > d.tolerance_pct).map(b => `<td>${c.ladder[b] ?? "—"}%</td>`).join("")}
+      <td>${pct(c.mae_pct)}</td><td>${pct(c.median_ae_pct)}</td><td>${signed(c.bias_pct)}</td>
+      <td>${c.direction_rate == null ? "—" : c.direction_rate + "%"}</td>
+      <td class="${base && c.mae_pct != null ? (c.mae_pct < base.mae_pct ? "pos" : c.mae_pct > base.mae_pct ? "neg" : "") : ""}">${base && c.mae_pct != null && c.slug !== "prev_close" ? `${(c.mae_pct - base.mae_pct).toFixed(3)} pp` : "—"}</td></tr>`).join("")}
+    </tbody></table></div>
+    <p class="muted" style="font-size:12px;margin:8px 0 0">Picking whichever model tops this table is itself fitting to these sessions.
+      Check the winner on a different period (change Backtest sessions or the window) before trusting it.</p></section>
+  <section class="wide"><h2>Next open forecast <span class="muted" style="font-weight:400">click a ticker for its day-by-day backtest</span></h2>
+    ${d.symbols.length ? `<div class="table-wrap"><table><thead><tr><th class="l">Ticker</th><th>Based on close of</th><th>Close ₹</th><th>Forecast for</th>
+      <th>Predicted open ₹</th><th>Predicted gap</th><th>±${tol}% range ₹</th><th>Typical miss</th><th>Hit rate ±${tol}%</th><th>Avg error</th><th>Actual open ₹</th></tr></thead><tbody>
+    ${d.symbols.map(p => `<tr class="pick ${p.symbol === picked ? "on" : ""}" data-sym="${esc(p.symbol)}"><td class="l">${esc(short(p.symbol))}</td>
+      <td>${esc(p.as_of)}</td><td>${fmt(p.last_close)}</td><td>${esc(p.target_date)}</td><td><b>${fmt(p.predicted)}</b></td>
+      <td>${signed(p.predicted_gap_pct)}</td><td>${fmt(p.tolerance_low)} – ${fmt(p.tolerance_high)}</td>
+      <td title="Half of past misses were within the first figure, 80% within the second">${p.band ? `±${p.band.p50_pct}% / ±${p.band.p80_pct}%` : "—"}</td>
+      <td data-sort-value="${p.summary.hit_rate ?? -1}">${p.summary.days ? `${p.summary.hit_rate}% (${p.summary.hits}/${p.summary.days})` : "—"}</td>
+      <td>${pct(p.summary.mae_pct)}</td>
+      <td>${p.actual != null ? `${fmt(p.actual)} <span class="muted">(${signed(p.actual_error_pct)})</span>` : '<span class="muted">not yet</span>'}</td></tr>`).join("")}
+    </tbody></table></div>` : '<span class="muted">No forecasts.</span>'}
+    <p class="muted" style="font-size:12px;margin:8px 0 0">"Typical miss" comes from this ticker's own backtest errors: a realistic range for the open, unlike the ±${tol}% band.</p></section>
+  ${picked ? detail(picked) : ""}`;
+}
+
+$("#out").addEventListener("click", (e) => {
+  const tr = e.target.closest("tr.pick[data-sym]"); if (!tr || !last) return;
+  picked = tr.dataset.sym;
+  render(last);
+  $("#detail")?.scrollIntoView({behavior: "smooth", block: "start"});
+});
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(form));
+  const {watchlist, symbols, source, ...params} = f;
+  $("#run").disabled = true; $("#run").textContent = "Working…";
+  const {data, error} = await api("/api/next-open", {json: {watchlist, symbols, source, params}});
+  $("#run").disabled = false; $("#run").textContent = "Predict and backtest";
+  if (error) { $("#out").innerHTML = `<section class="wide err">${esc(error)}</section>`; return; }
+  picked = null;
+  render(data);
+});
+form.addEventListener("change", (e) => {
+  if (e.target.name === "watchlist") try { localStorage.setItem("watchlist", e.target.value); } catch {}
+  if (e.target.name === "model") syncModel();
+});
+syncModel();
+loadWatchlists($("#watchlist"));
+</script>
+{% endblock %}

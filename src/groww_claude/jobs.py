@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from . import trace
+
 log = logging.getLogger(__name__)
 
 QUEUED, RUNNING, DONE, FAILED, CANCELLED = "queued", "running", "done", "failed", "cancelled"
@@ -135,7 +137,9 @@ class JobRunner:
         job.status = RUNNING
         log.info("Job %s (%s) started: %s", job.id, job.kind, job.label)
         try:
-            job.result = fn(job)
+            # Its own thread, so its own root in the trace: lines are tagged [job <id>].
+            with trace.span("job", tag=f"job {job.id}", kind=job.kind, label=job.label):
+                job.result = fn(job)
             job.status = CANCELLED if job.cancelled else DONE
         except Exception as exc:  # report, never crash the server
             log.exception("Job %s (%s) failed", job.id, job.kind)
