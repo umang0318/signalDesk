@@ -1,0 +1,37 @@
+# Prediction agent settings. Copy to prediction_agent.toml (in the folder you start the
+# agent from) or point PREDICTION_AGENT_CONFIG at it. No secrets here: the agent uses your
+# Claude subscription login (see README "Auth").
+# Relative paths are inside this file's folder.
+
+[server]
+host = "127.0.0.1"   # local only
+port = 5051          # env PREDICTION_AGENT_PORT wins
+workers = 1          # predictions run one at a time (gentle on subscription limits)
+keep_jobs = 100      # finished jobs kept in memory for GET /v1/predictions
+
+[llm]
+# model = "sonnet"   # empty = Claude Code's default for your plan; e.g. "opus", "sonnet"
+effort = "medium"    # low / medium / high / xhigh / max
+max_turns = 30
+timeout_seconds = 600
+# cli_path = "/Users/you/.local/bin/claude"   # empty = the CLI bundled with claude-agent-sdk
+web_search_default = false   # callers can still turn it on per request
+
+[limits]
+max_change_pct = 20  # a predicted open further than this from the last close is rejected
+
+[storage]
+workdir = "agent-data/workdir"              # empty working folder for Claude Code
+log_file = "agent-data/predictions.jsonl"   # every finished job, one JSON per line ("" = off)
+transcripts_dir = "agent-data/transcripts"  # one JSON file per run ("" = off)
+
+[logging]
+level = "INFO"       # DEBUG adds the full prompt, the model's text and tool results
+console = true
+file = "agent-data/logs/prediction-agent.log"   # rotating; "" = no file
+max_bytes = 5242880  # 5 MB per file
+backup_count = 5
+transcripts = true   # write a transcript per run to storage.transcripts_dir
+# format = "%(asctime)s %(levelname)-7s [job %(job)s] %(name)s: %(message)s"
+# [logging.levels]   # per-logger overrides, e.g. quieter HTTP lines:
+# "prediction_agent.access" = "WARNING"

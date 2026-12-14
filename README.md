@@ -111,6 +111,43 @@ Strategy pages and backtests need Groww's historical candle API. If your API key
 **Sample (synthetic)** in the Data dropdown (or start with `DATA_SOURCE=sample`) to try
 everything with generated candles. Sample and real candles are stored separately.
 
+## Prediction agent
+
+`/prediction-agent` (sidebar, Analysis). A Claude agent predicts each ticker's next opening
+price, with a likely range, a confidence level and its reasoning. It starts from the
+Next-day open models and their walk-forward records, and can search for news if you allow it.
+
+The agent is a **separate, standalone package and process**: `packages/prediction-agent/`
+(see its README for the contracts, config and auth). It never imports this app. This app
+only builds its input (`src/groww_claude/prediction.py`: daily sessions and the last
+session's 5-minute candles from the candle cache, every next-open model as a baseline, and
+NIFTY as context) and sends it over HTTP.
+
+```bash
+uv run prediction-agent check    # once: confirms your Claude subscription login is used
+uv run prediction-agent serve    # terminal 1: the agent, http://127.0.0.1:5051
+uv run groww-claude              # terminal 2: the app, http://127.0.0.1:5050
+```
+
+- **LLM calls use your Claude subscription** (the Claude desktop app's account), never an
+  API key. The agent drops `ANTHROPIC_API_KEY` and similar variables from its own process,
+  loads no `~/.claude` settings, and stops before any model call unless Claude Code reports
+  that no API key is in use. If `check` fails, run `claude`, then `/login` once.
+- **Page**: watchlist or symbols, data source, training window / backtest sessions /
+  tolerance (shared with Next-day open), an optional "search the web" box and notes. The
+  page shows the agent's status, its summary and caveats, and per ticker: predicted open,
+  change, likely range, confidence, which model it leaned on, and why. Recent runs can be
+  reopened. A run takes roughly 20–60 s.
+- **Config**: this app's `config.toml` `[prediction_agent]` has `url` (env
+  `PREDICTION_AGENT_URL` wins), `context_symbols` and `intraday_bars`. The agent's own
+  settings (model, effort, port, limits, logging, trace) live in
+  `packages/prediction-agent/config.toml`. Debugging it: `PREDICTION_AGENT_TRACE=1 uv run
+  prediction-agent serve` and `packages/prediction-agent/DEBUGGING.md`.
+- API: `GET /api/prediction-agent/health`, `POST /api/prediction-agent/jobs`
+  `{"watchlist" | "symbols", "source", "params", "web_search", "notes"}`,
+  `GET /api/prediction-agent/jobs[/<id>]`. Read-only. This app saves nothing, and the agent
+  logs its runs to `packages/prediction-agent/data/predictions.jsonl`.
+
 ## Start the server
 
 From the project folder:

@@ -1,0 +1,4 @@
+# Agent runtime files (also covered by the repo's data/ and logs/ rules)
+data/
+logs/
+prediction_agent.toml

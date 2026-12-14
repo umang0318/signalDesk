@@ -46,7 +46,9 @@ uv run pre-commit install                # once
 uv run groww-claude                      # serve http://127.0.0.1:5050
 nohup uv run groww-claude > server.log 2>&1 &   # background
 kill $(lsof -ti tcp:5050)                # stop
-uv run pytest -q                         # tests (all must pass)
+uv run prediction-agent serve            # the prediction agent, its own process (:5051)
+uv run prediction-agent check            # confirm it uses the Claude subscription login
+uv run pytest -q                         # tests (all must pass; includes packages/*/tests)
 uv run ruff check . && uv run ruff format .
 uv run pre-commit run --all-files
 ```
@@ -68,6 +70,7 @@ Env vars override: `DATABASE_URL`, `DATA_SOURCE`, `FLASK_PORT`, `GROWW_RATE_LIMI
 | `[groww.limits]` | per request type `[per_second, per_minute]`: `auth` [5,30], `live_data` [10,300], `non_trading` [20,500], `historical` [3,100] (historical isn't documented by Groww; conservative) |
 | `[charges]` | Groww intraday equity: `brokerage_pct` 0.1 (max ₹20, min ₹5 per order), `stt_sell_pct` 0.025, `stamp_buy_pct` 0.003, `exchange_nse_pct` 0.00307, `exchange_bse_pct` 0.00375, `sebi_pct` 0.0001, `ipft_nse_pct` 0.0001, `gst_pct` 18 (on brokerage+exchange+SEBI+IPFT) |
 | `[strategies."<slug>"]` | default values for that strategy's params (e.g. `vwap-reins` `entry` = `vwap_pullback` / `orb_volume`) |
+| `[prediction_agent]` | `url` `http://127.0.0.1:5051` (env `PREDICTION_AGENT_URL` wins), `context_symbols` ["NSE_NIFTY"], `intraday_bars` 24. The agent's own settings are in `packages/prediction-agent/config.toml` |
 | `[debug]` | `trace` false, `trace_sql` false (env `GROWW_TRACE` / `GROWW_TRACE_SQL` win): execution trace, see DEBUGGING.md |
 | `[logging]` | `level` INFO; `console` true; `file` `logs/groww-claude.log` (`""` = off); `max_bytes` 5 MB; `backup_count` 5; `format`; `[logging.levels]` per-logger overrides (`werkzeug` WARNING, `groww_claude.access` INFO) |
 
@@ -124,6 +127,9 @@ src/groww_claude/
                        per closed session + next_open/gap), models.py (prev_close, vwap30,
                        median_gap, ridge_gap), walkforward.py (walk_forward, summarize,
                        LADDER), service.run_forecast, page.py (PAGE_PARAMS, model_param)
+  prediction.py        Adapter to the standalone prediction agent: build_input() turns
+                       cached candles + every forecast/ model (as baselines with walk-
+                       forward records) into prediction_agent.contract.PredictionInput
   decisions.py         Taken/Not taken: record (upsert/clear), listing, attach_to_tiles
   alerts.py            Persistent alerts (table `alerts`, UUID id): sync() inserts/closes,
                        never deletes; for_day() feeds the alerts table; alerted tickers
@@ -136,13 +142,18 @@ src/groww_claude/
                        dashboard, watchlists, strategy (generic per strategy), backtest,
                        journal, error; partials _controls (source select, toggles),
                        _params (strategy params → fields), _chart (candles, volume, markers)
-tests/test_app.py      ~76 tests; tests/test_next_open.py next-day open forecast; tests/test_journal_import.py journal CSV upload; tests/test_vwap_reins.py VWAP Reins + intraday toolkit; (fake broker, SQLite tmp DBs, sample data, frozen clock)
+packages/prediction-agent/   Standalone uv workspace member (own pyproject, config, README,
+                       tests): pydantic contracts (PredictionInput = LLM input, LlmAnswer =
+                       LLM output schema, PredictionOutput, PredictionJob), Claude Agent SDK
+                       backend (subscription login only), read-only MCP tools over the input,
+                       HTTP server + client, CLI `prediction-agent`. Never imports groww_claude.
+tests/test_app.py      ~76 tests; tests/test_prediction_agent_page.py adapter + page; tests/test_next_open.py next-day open forecast; tests/test_journal_import.py journal CSV upload; tests/test_vwap_reins.py VWAP Reins + intraday toolkit; (fake broker, SQLite tmp DBs, sample data, frozen clock)
 ```
 
 All JSON APIs return `{"data": …, "error": …}`. Routes: `/`, `/watchlists`,
-`/strategies/<slug>`, `/compare`, `/next-open`, `/backtest`, `/journal`; `/api/profile|funds|holdings|positions`,
+`/strategies/<slug>`, `/compare`, `/next-open`, `/prediction-agent`, `/backtest`, `/journal`; `/api/profile|funds|holdings|positions`,
 `/api/reconnect`, `/api/watchlists[...]` (+ `/import-account`),
-`/api/strategies/<slug>/scan|chart`, `/api/compare`, `/api/next-open`, `/api/backtest`, `/api/decisions`, `/api/journal[...]`
+`/api/strategies/<slug>/scan|chart`, `/api/compare`, `/api/next-open`, `/api/prediction-agent/health|jobs[/<id>]`, `/api/backtest`, `/api/decisions`, `/api/journal[...]`
 (+ `PUT /<id>`, `POST /<id>/product`).
 
 ## Features and their exact behaviour
@@ -228,6 +239,26 @@ falls back to median gap with < 10 rows, clipped to training gap range). The UI 
 that ±0.05% is rarely achievable (gaps are driven by after-hours news). Defaults:
 config.toml `[next_open]`. Saves nothing.
 
+**Prediction agent** (`/prediction-agent`, sidebar under Analysis): a Claude agent
+(Agent SDK) predicts each ticker's next open with range, confidence and reasoning. The agent
+is a **separate package and process** (`packages/prediction-agent`, `uv run prediction-agent
+serve`, 127.0.0.1:5051) with its own committed `config.toml`, logging, trace mode (`PREDICTION_AGENT_TRACE`), docs
+(`packages/prediction-agent/CLAUDE.md`, README, DEBUGGING.md) and pydantic contracts;
+it must stay independent: it never imports `groww_claude` (a test enforces this) and knows
+nothing about Groww or the DB. The app side is only `prediction.py` (build_input) +
+`web/prediction.py` (proxies to the agent via `prediction_agent.client.AgentClient`) +
+`templates/prediction.html` (polls the job). Auth: Claude subscription login only. The agent
+scrubs ANTHROPIC_API_KEY/AUTH_TOKEN/BASE_URL/provider switches from its own env, runs Claude
+Code with `setting_sources=[]`, no built-in tools (WebSearch only when ticked), read-only MCP
+tools over the request data, `permission_mode="dontAsk"`, and aborts unless the init
+message's `apiKeySource` is `"none"`. Output checks: predicted open/range within 20% of the
+last close, direction recomputed, missing/extra symbols reported. Analysis only, no orders,
+no buy/sell advice. Jobs live in the agent's memory and its `data/predictions.jsonl`.
+Agent logging is its own (`logs.py`, `[logging]` in its config.toml): console + rotating
+`packages/prediction-agent/logs/prediction-agent.log`, every run line tagged `[job <id>]`,
+secrets masked, per-run JSON transcripts in its `data/transcripts/`. Work on the agent
+follows `packages/prediction-agent/CLAUDE.md`.
+
 **Trade journal**: independent BUY and SELL entries (date, time, ticker, qty, price, product
 INTRADAY/MTF/DELIVERY, strategy, notes). FIFO matching per symbol → open positions (avg
 price, products), closed trades (days held, P&L), realised P&L by product. Edit any entry,
@@ -268,6 +299,10 @@ Never pass secrets as attributes.
 - **Next-open model**: subclass `forecast.base.OpenModel` in a module of `forecast/`,
   `@register_model`, implement `predict(train, today) -> price` (train = earlier sessions with
   `gap`; never peek at `today["next_open"]`). Appears in the dropdown and comparison.
+- **Prediction agent**: new tool = function in `packages/prediction-agent/.../tools.py`
+  listed in `TOOLS`; new target = `contract.Target` value + prompt branch. Contract changes:
+  add optional fields, bump `CONTRACT_VERSION` for breaking ones. Keep the package free of
+  app imports; the app adapts to the agent, never the reverse.
 - **Feature/page**: domain module (testable without Flask) + `web/<feature>.py` blueprint
   listed in `web/__init__.py` + template (use `_controls.html` macros).
 

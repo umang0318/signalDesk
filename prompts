@@ -129,3 +129,18 @@ In VWAP Reins target to be 2x of SL
 
 === 28. 2026-11-27 09:44 ===
 add a new strategy page as prediction for next day which runs backtest data apply analysis based on the past 30 days of daily 5 min candle data and try to predict opening price with +-0.05% of predictability
+
+=== 29. 2026-12-01 12:27 ===
+we have to now implement a prediction agent. Use claude sdk for it. start the agent as seperate process. Before defining agent define contract using pydantic. ensure claude desktop app subscription can be used to call LLM
+
+=== 30. 2026-12-01 12:32 ===
+as I have mentioned agent should be modular and independent so that it can be used at other places independently. No coupling. if required use independent config. Define pydantic contracts for input and output to LLM
+
+=== 31. 2026-12-01 12:53 ===
+create a sample input.json file as well
+
+=== 32. 2026-12-01 12:57 ===
+add agent logging
+
+=== 33. 2026-12-01 13:06 ===
+setup in same standard as being done for the signalDesk app

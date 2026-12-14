@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+{% import "_controls.html" as ui with context %}
+{% block title %}Prediction agent · {{ app_name }}{% endblock %}
+{% block head %}
+<style>
+  .agent-status { display:flex; align-items:center; gap:8px; font-size:13px; }
+  .dot { width:9px; height:9px; border-radius:50%; background:var(--muted); display:inline-block; }
+  .dot.on { background:var(--good); } .dot.off { background:var(--bad); }
+  .verdict { border-left:4px solid var(--accent); padding:8px 12px; background:var(--bg); border-radius:6px; }
+  .why { font-size:12px; color:var(--muted); min-width:340px; max-width:560px; white-space:normal; text-align:left; }
+  .why ul { margin:4px 0 0 16px; padding:0; }
+  .conf-high { color:var(--good); font-weight:600; } .conf-low { color:var(--muted); }
+  tr.pick { cursor:pointer; }
+</style>
+{% endblock %}
+{% block body %}
+<header><h1>Prediction agent</h1>
+  <span class="muted">A Claude agent reads each ticker's sessions, closing candles and every next-open model's track record, then predicts the next opening price with its reasoning.</span></header>
+<main>
+  <section class="wide">
+    <div class="agent-status" id="status"><span class="dot"></span> Checking the agent…</div>
+  </section>
+  <section class="wide">
+    <form id="fc" class="row">
+      <label class="field">Watchlist<select name="watchlist" id="watchlist"></select></label>
+      <label class="field">or symbols<input name="symbols" placeholder="RELIANCE, INFY" style="width:180px"></label>
+      {{ ui.source_select() }}
+      {% for p in page_params %}
+      <label class="field" title="{{ p.help }}">{{ p.label }}
+        <input name="{{ p.name }}" value="{{ defaults.get(p.name, p.default) }}" type="number" step="{{ '1' if p.kind == 'int' else 'any' }}" style="width:120px"></label>
+      {% endfor %}
+      {{ ui.toggle("web_search", "News", "Let the agent search the web", "Sends ticker names to a web search to look for news after the close") }}
+      <label class="field" style="flex:1;min-width:220px">Notes for the agent (optional)
+        <input name="notes" maxlength="2000" placeholder="e.g. results due tomorrow morning"></label>
+      <button class="primary" id="run">Ask the agent</button>
+    </form>
+    <p class="muted" style="font-size:12px;margin:8px 0 0">Analysis only: no orders and no buy/sell advice. The agent runs as a separate
+      process on your Mac and uses your Claude subscription, not an API key. A run takes about a minute.</p>
+  </section>
+  <div id="out" style="display:contents"></div>
+  <section class="wide"><h2>Recent runs</h2><div id="recent" class="muted">—</div></section>
+</main>
+{% endblock %}
+{% block scripts %}
+<script>
+const form = $("#fc");
+const short = (s) => s.replace(/^NSE_/, "");
+const signed = (v, d=2) => v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(d)}%`;
+let polling = null, skipped = {};
+
+async function status() {
+  const {data, error} = await api("/api/prediction-agent/health");
+  const el = $("#status");
+  if (error) {
+    el.innerHTML = `<span class="dot off"></span> <span>${esc(error)}</span>`;
+    return false;
+  }
+  const a = data.auth;
+  el.innerHTML = `<span class="dot on"></span> <span>Agent running (v${esc(data.version)}, model ${esc(data.llm_model || "Claude Code default")}, `
+    + `Claude subscription login${a.last_api_key_source ? `, last check: ${esc(a.last_api_key_source === "none" ? "no API key in use" : a.last_api_key_source)}` : ""}`
+    + `${a.removed_env.length ? `, ignoring ${esc(a.removed_env.join(", "))}` : ""}). ${data.running ? "Busy with a run." : ""}</span>`;
+  if (data.web_search_default && !form.dataset.touched) $("#web_search").checked = true;
+  return true;
+}
+
+function renderJob(job) {
+  const out = $("#out");
+  if (!job.finished_at) {
+    out.innerHTML = `<section class="wide"><b>${job.status === "running" ? "The agent is working" : "Queued"}…</b>
+      <span class="muted">${esc(job.symbols.map(short).join(", "))}</span></section>`;
+    return;
+  }
+  if (job.status === "failed") {
+    out.innerHTML = `<section class="wide err">${esc(job.error)}</section>`;
+    return;
+  }
+  const o = job.output, r = o.run || {};
+  const errs = {...skipped, ...o.errors};
+  out.innerHTML = `
+  <section class="wide"><h2>Agent's view</h2>
+    <div class="verdict">${esc(o.summary || "")}</div>
+    ${o.caveats.length ? `<ul class="muted" style="font-size:13px">${o.caveats.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
+    ${Object.keys(errs).length ? `<p class="err">${Object.entries(errs).map(([k, v]) => `${esc(short(k))}: ${esc(v)}`).join("<br>")}</p>` : ""}
+    <p class="muted" style="font-size:12px;margin:8px 0 0">Model ${esc(r.llm_model || "?")} · ${r.num_turns ?? "?"} turns ·
+      ${((r.duration_ms || 0) / 1000).toFixed(0)} s · ${r.tool_calls ? r.tool_calls.length : 0} tool calls · Claude subscription
+      ${r.api_equivalent_cost_usd != null ? ` · would be about $${r.api_equivalent_cost_usd.toFixed(2)} on the API (not billed)` : ""}</p>
+  </section>
+  <section class="wide"><h2>Next open predictions</h2>
+    ${o.predictions.length ? `<div class="table-wrap"><table><thead><tr><th class="l">Ticker</th><th>Close of</th><th>Close ₹</th><th>For</th>
+      <th>Predicted open ₹</th><th>Change</th><th>Likely range ₹</th><th>Confidence</th><th>Leaned on</th><th class="l">Why</th></tr></thead><tbody>
+    ${o.predictions.map(p => `<tr><td class="l">${esc(short(p.symbol))}</td><td>${esc(p.as_of)}</td><td>${fmt(p.last_close)}</td>
+      <td>${esc(p.target_date || "next")}</td><td><b>${fmt(p.predicted_open)}</b></td>
+      <td class="${p.predicted_change_pct > 0 ? "pos" : p.predicted_change_pct < 0 ? "neg" : ""}">${signed(p.predicted_change_pct, 3)}</td>
+      <td>${fmt(p.range_low)} – ${fmt(p.range_high)}</td><td class="conf-${esc(p.confidence)}">${esc(p.confidence)}</td>
+      <td>${esc(p.based_on || "—")}</td>
+      <td class="why">${esc(p.rationale)}${p.key_factors.length ? `<ul>${p.key_factors.map(k => `<li>${esc(k)}</li>`).join("")}</ul>` : ""}</td></tr>`).join("")}
+    </tbody></table></div>` : '<span class="muted">No predictions.</span>'}
+    <p class="muted" style="font-size:12px;margin:8px 0 0">Compare with the <a href="/next-open">Next-day open</a> page's models and their honest hit rates.
+      Overnight gaps are driven mostly by news after 15:30; treat low-confidence calls as "about the previous close".</p>
+  </section>`;
+}
+
+async function poll(id) {
+  clearTimeout(polling);
+  const {data, error} = await api(`/api/prediction-agent/jobs/${encodeURIComponent(id)}`);
+  if (error) { $("#out").innerHTML = `<section class="wide err">${esc(error)}</section>`; return done(); }
+  renderJob(data);
+  if (data.finished_at) { done(); loadRecent(); } else polling = setTimeout(() => poll(id), 3000);
+}
+
+function done() { $("#run").disabled = false; $("#run").textContent = "Ask the agent"; }
+
+async function loadRecent() {
+  const {data, error} = await api("/api/prediction-agent/jobs?limit=10");
+  if (error || !data.length) { $("#recent").textContent = error ? "—" : "No runs yet (the agent forgets them when it restarts; all runs are in its predictions.jsonl)."; return; }
+  $("#recent").innerHTML = `<div class="table-wrap"><table><thead><tr><th class="l">Started</th><th class="l">Tickers</th><th>Status</th><th>Predicted</th></tr></thead><tbody>
+    ${data.map(j => `<tr class="pick" data-id="${esc(j.id)}"><td class="l">${esc(new Date(j.created_at).toLocaleString())}</td>
+      <td class="l">${esc(j.symbols.map(short).join(", "))}</td><td>${esc(j.status)}</td>
+      <td>${j.output ? j.output.predictions.length : "—"}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+$("#recent").addEventListener("click", (e) => {
+  const tr = e.target.closest("tr.pick[data-id]"); if (!tr) return;
+  skipped = {};
+  poll(tr.dataset.id);
+});
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(form));
+  const {watchlist, symbols, source, notes, web_search, ...params} = f;
+  $("#run").disabled = true; $("#run").textContent = "Working…";
+  $("#out").innerHTML = `<section class="wide muted">Preparing data…</section>`;
+  const {data, error} = await api("/api/prediction-agent/jobs",
+    {json: {watchlist, symbols, source, notes, web_search: $("#web_search").checked, params}});
+  if (error) { $("#out").innerHTML = `<section class="wide err">${esc(error)}</section>`; status(); return done(); }
+  skipped = data.skipped || {};
+  renderJob(data.job);
+  poll(data.job.id);
+});
+form.addEventListener("change", (e) => {
+  form.dataset.touched = "1";
+  if (e.target.name === "watchlist") try { localStorage.setItem("watchlist", e.target.value); } catch {}
+});
+status().then(up => up && loadRecent());
+loadWatchlists($("#watchlist"));
+</script>
+{% endblock %}

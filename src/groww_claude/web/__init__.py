@@ -1,7 +1,17 @@
 """Web layer: one blueprint per feature. To add a feature, write a module with a `bp`
 Blueprint and list it here."""
 
-from . import account, compare, decisions, forecast, journal, pages, strategies, watchlists
+from . import (
+    account,
+    compare,
+    decisions,
+    forecast,
+    journal,
+    pages,
+    prediction,
+    strategies,
+    watchlists,
+)
 
 BLUEPRINTS = [
     pages.bp,
@@ -10,6 +20,7 @@ BLUEPRINTS = [
     strategies.bp,
     compare.bp,
     forecast.bp,
+    prediction.bp,
     decisions.bp,
     journal.bp,
 ]

@@ -46,6 +46,16 @@ def next_open():
     )
 
 
+@bp.get("/prediction-agent")
+def prediction_agent():
+    return render_template(
+        "prediction.html",
+        page="prediction-agent",
+        page_params=PAGE_PARAMS,
+        defaults=svc().settings.next_open_defaults,
+    )
+
+
 @bp.get("/backtest")
 def backtest():
     return render_template("backtest.html", page="backtest", strategies=all_strategies())

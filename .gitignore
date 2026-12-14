@@ -23,3 +23,6 @@ server.log
 
 # Logs
 logs/
+
+# Prediction agent private config override (its data/ and logs/ are covered above)
+prediction_agent.toml

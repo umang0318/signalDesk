@@ -1,5 +1,5 @@
 {
-  // Step through SignalDesk in VS Code (Python + Debugpy extensions).
+  // Step through SignalDesk and the prediction agent in VS Code (Python + Debugpy extensions).
   // Pick the interpreter in .venv first: Cmd+Shift+P > "Python: Select Interpreter".
   "version": "0.2.0",
   "configurations": [
@@ -27,6 +27,38 @@
         "FLASK_PORT": "5099"
       },
       "justMyCode": true,
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Prediction agent: serve with trace",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "prediction_agent",
+      "args": ["serve"],
+      "cwd": "${workspaceFolder}",
+      "env": { "PREDICTION_AGENT_TRACE": "1" },
+      "justMyCode": true,
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Prediction agent: predict example with trace",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "prediction_agent",
+      "args": ["-v", "predict", "packages/prediction-agent/examples/input.json"],
+      "cwd": "${workspaceFolder}",
+      "env": { "PREDICTION_AGENT_TRACE": "1" },
+      "justMyCode": true,
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Prediction agent: debug current test file",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "args": ["-q", "${file}"],
+      "cwd": "${workspaceFolder}/packages/prediction-agent",
+      "justMyCode": false,
       "console": "integratedTerminal"
     },
     {

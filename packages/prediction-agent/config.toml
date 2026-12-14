@@ -1,0 +1,50 @@
+# prediction-agent settings. No secrets here: the agent uses your Claude subscription login
+# (see README "Auth"). Env vars PREDICTION_AGENT_PORT, PREDICTION_AGENT_MODEL and
+# PREDICTION_AGENT_TRACE override these; PREDICTION_AGENT_CONFIG (or --config) points at
+# another file, and a git-ignored prediction_agent.toml in the current folder wins too.
+# Relative paths are inside this file's folder.
+
+[server]
+host = "127.0.0.1"   # local only (anything else is refused)
+port = 5051
+workers = 1          # predictions run one at a time (gentle on subscription limits)
+keep_jobs = 100      # finished jobs kept in memory for GET /v1/predictions
+
+[llm]
+# Empty = Claude Code's default for your plan; or e.g. "opus", "sonnet".
+model = ""
+effort = "medium"    # low / medium / high / xhigh / max
+max_turns = 30
+timeout_seconds = 600
+# Empty = the Claude Code CLI bundled with claude-agent-sdk; or a path to your own `claude`.
+cli_path = ""
+web_search_default = false   # callers can still turn it on per request
+
+[limits]
+max_change_pct = 20  # a predicted open further than this from the last close is rejected
+
+[storage]
+workdir = "data/workdir"                # empty working folder for Claude Code
+log_file = "data/predictions.jsonl"     # every finished job, one JSON per line ("" = off)
+transcripts_dir = "data/transcripts"    # one JSON file per run ("" = off)
+
+[debug]
+# Execution trace: every stage of startup, each HTTP request and each prediction run
+# (prompt, LLM, every tool call, checks) with timings. See DEBUGGING.md.
+# Env PREDICTION_AGENT_TRACE=1 wins.
+trace = false
+
+[logging]
+# DEBUG adds the full prompt, the model's text and tool results; INFO shows startup, jobs,
+# LLM runs, tool calls, predictions and rejections; WARNING and above only problems.
+level = "INFO"
+console = true                          # print to the terminal running the agent
+file = "logs/prediction-agent.log"      # set to "" to turn the log file off
+max_bytes = 5000000                     # rotate the file at ~5 MB...
+backup_count = 5                        # ...keeping 5 old files
+format = "%(asctime)s %(levelname)-7s %(name)s: %(ctx)s%(message)s"
+transcripts = true                      # write a transcript per run to storage.transcripts_dir
+
+[logging.levels]
+# Per-module overrides, e.g. "prediction_agent.llm" = "DEBUG" to see the model's text.
+"prediction_agent.access" = "INFO"      # one line per POST / error (GET polls at DEBUG)

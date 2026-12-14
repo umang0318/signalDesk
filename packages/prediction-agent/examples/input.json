@@ -1,0 +1,541 @@
+{
+  "contract_version": "1",
+  "request_id": "example-001",
+  "target": "next_open",
+  "as_of": "2026-11-30T15:45:00",
+  "instruments": [
+    {
+      "symbol": "NSE_RELIANCE",
+      "name": "Reliance Industries",
+      "exchange": "NSE",
+      "currency": "INR",
+      "sessions": [
+        {
+          "date": "2026-11-13",
+          "open": 1291.52,
+          "high": 1306.71,
+          "low": 1283.77,
+          "close": 1298.92,
+          "volume": 4000000.0,
+          "vwap": 1296.47
+        },
+        {
+          "date": "2026-11-16",
+          "open": 1304.11,
+          "high": 1314.79,
+          "low": 1296.29,
+          "close": 1306.95,
+          "volume": 5009765.0,
+          "vwap": 1306.01
+        },
+        {
+          "date": "2026-11-17",
+          "open": 1308.2,
+          "high": 1316.05,
+          "low": 1296.41,
+          "close": 1304.24,
+          "volume": 5091157.0,
+          "vwap": 1305.57
+        },
+        {
+          "date": "2026-11-18",
+          "open": 1299.69,
+          "high": 1307.49,
+          "low": 1284.22,
+          "close": 1291.97,
+          "volume": 4169344.0,
+          "vwap": 1294.56
+        },
+        {
+          "date": "2026-11-19",
+          "open": 1288.32,
+          "high": 1296.05,
+          "low": 1275.01,
+          "close": 1282.71,
+          "volume": 3091837.0,
+          "vwap": 1284.59
+        },
+        {
+          "date": "2026-11-20",
+          "open": 1285.25,
+          "high": 1293.64,
+          "low": 1277.54,
+          "close": 1285.92,
+          "volume": 2849291.0,
+          "vwap": 1285.7
+        },
+        {
+          "date": "2026-11-23",
+          "open": 1290.91,
+          "high": 1305.16,
+          "low": 1283.16,
+          "close": 1297.38,
+          "volume": 3664701.0,
+          "vwap": 1295.23
+        },
+        {
+          "date": "2026-11-24",
+          "open": 1297.51,
+          "high": 1312.74,
+          "low": 1289.72,
+          "close": 1304.91,
+          "volume": 4788384.0,
+          "vwap": 1302.46
+        },
+        {
+          "date": "2026-11-25",
+          "open": 1299.92,
+          "high": 1310.44,
+          "low": 1292.12,
+          "close": 1302.62,
+          "volume": 5187230.0,
+          "vwap": 1301.73
+        },
+        {
+          "date": "2026-11-26",
+          "open": 1299.82,
+          "high": 1307.62,
+          "low": 1288.0,
+          "close": 1295.77,
+          "volume": 4494542.0,
+          "vwap": 1297.13
+        },
+        {
+          "date": "2026-11-27",
+          "open": 1299.24,
+          "high": 1307.04,
+          "low": 1283.76,
+          "close": 1291.51,
+          "volume": 3347175.0,
+          "vwap": 1294.1
+        },
+        {
+          "date": "2026-11-30",
+          "open": 1296.13,
+          "high": 1303.91,
+          "low": 1282.84,
+          "close": 1290.58,
+          "volume": 2800012.0,
+          "vwap": 1292.44
+        }
+      ],
+      "intraday": [
+        {
+          "ts": "2026-11-30T15:00:00",
+          "open": 1286.71,
+          "high": 1287.99,
+          "low": 1286.2,
+          "close": 1287.48,
+          "volume": 150000.0
+        },
+        {
+          "ts": "2026-11-30T15:05:00",
+          "open": 1287.48,
+          "high": 1288.77,
+          "low": 1286.97,
+          "close": 1288.25,
+          "volume": 170000.0
+        },
+        {
+          "ts": "2026-11-30T15:10:00",
+          "open": 1288.25,
+          "high": 1289.54,
+          "low": 1287.73,
+          "close": 1289.02,
+          "volume": 190000.0
+        },
+        {
+          "ts": "2026-11-30T15:15:00",
+          "open": 1289.02,
+          "high": 1290.31,
+          "low": 1288.5,
+          "close": 1289.79,
+          "volume": 210000.0
+        },
+        {
+          "ts": "2026-11-30T15:20:00",
+          "open": 1289.79,
+          "high": 1291.08,
+          "low": 1289.27,
+          "close": 1290.56,
+          "volume": 230000.0
+        },
+        {
+          "ts": "2026-11-30T15:25:00",
+          "open": 1290.56,
+          "high": 1291.85,
+          "low": 1290.04,
+          "close": 1291.33,
+          "volume": 250000.0
+        }
+      ],
+      "baselines": [
+        {
+          "model": "prev_close",
+          "description": "Next open = last close. The yardstick to beat.",
+          "predicted": 1290.58,
+          "backtest_days": 30,
+          "hit_rate_pct": 6.7,
+          "mae_pct": 0.62,
+          "median_abs_error_pct": 0.48,
+          "p80_abs_error_pct": 0.95,
+          "bias_pct": -0.05
+        },
+        {
+          "model": "vwap30",
+          "description": "Next open = last 30 minutes' VWAP.",
+          "predicted": 1289.93,
+          "backtest_days": 30,
+          "hit_rate_pct": 10.0,
+          "mae_pct": 0.58,
+          "median_abs_error_pct": 0.44,
+          "p80_abs_error_pct": 0.9,
+          "bias_pct": -0.02,
+          "direction_right_pct": 52.0
+        },
+        {
+          "model": "ridge_gap",
+          "description": "Ridge regression of the overnight gap on end-of-day features.",
+          "predicted": 1292.9,
+          "backtest_days": 30,
+          "hit_rate_pct": 13.3,
+          "mae_pct": 0.51,
+          "median_abs_error_pct": 0.39,
+          "p80_abs_error_pct": 0.8,
+          "bias_pct": 0.03,
+          "direction_right_pct": 61.5
+        }
+      ],
+      "target_date": "2026-12-01"
+    },
+    {
+      "symbol": "NSE_INFY",
+      "name": "Infosys",
+      "exchange": "NSE",
+      "currency": "INR",
+      "sessions": [
+        {
+          "date": "2026-11-13",
+          "open": 1545.32,
+          "high": 1554.59,
+          "low": 1531.4,
+          "close": 1540.64,
+          "volume": 4000000.0,
+          "vwap": 1542.21
+        },
+        {
+          "date": "2026-11-16",
+          "open": 1539.07,
+          "high": 1548.3,
+          "low": 1520.75,
+          "close": 1529.93,
+          "volume": 5009765.0,
+          "vwap": 1532.99
+        },
+        {
+          "date": "2026-11-17",
+          "open": 1523.81,
+          "high": 1532.95,
+          "low": 1508.07,
+          "close": 1517.17,
+          "volume": 5091157.0,
+          "vwap": 1519.4
+        },
+        {
+          "date": "2026-11-18",
+          "open": 1515.47,
+          "high": 1525.37,
+          "low": 1506.38,
+          "close": 1516.27,
+          "volume": 4169344.0,
+          "vwap": 1516.01
+        },
+        {
+          "date": "2026-11-19",
+          "open": 1521.43,
+          "high": 1538.22,
+          "low": 1512.3,
+          "close": 1529.05,
+          "volume": 3091837.0,
+          "vwap": 1526.52
+        },
+        {
+          "date": "2026-11-20",
+          "open": 1533.54,
+          "high": 1551.53,
+          "low": 1524.34,
+          "close": 1542.28,
+          "volume": 2849291.0,
+          "vwap": 1539.38
+        },
+        {
+          "date": "2026-11-23",
+          "open": 1539.46,
+          "high": 1551.92,
+          "low": 1530.22,
+          "close": 1542.66,
+          "volume": 3664701.0,
+          "vwap": 1541.6
+        },
+        {
+          "date": "2026-11-24",
+          "open": 1536.62,
+          "high": 1545.84,
+          "low": 1522.64,
+          "close": 1531.83,
+          "volume": 4788384.0,
+          "vwap": 1533.44
+        },
+        {
+          "date": "2026-11-25",
+          "open": 1531.42,
+          "high": 1540.61,
+          "low": 1513.17,
+          "close": 1522.3,
+          "volume": 5187230.0,
+          "vwap": 1525.36
+        },
+        {
+          "date": "2026-11-26",
+          "open": 1528.05,
+          "high": 1537.22,
+          "low": 1512.37,
+          "close": 1521.5,
+          "volume": 4494542.0,
+          "vwap": 1523.7
+        },
+        {
+          "date": "2026-11-27",
+          "open": 1524.98,
+          "high": 1535.09,
+          "low": 1515.83,
+          "close": 1525.93,
+          "volume": 3347175.0,
+          "vwap": 1525.62
+        },
+        {
+          "date": "2026-11-30",
+          "open": 1522.04,
+          "high": 1538.93,
+          "low": 1512.91,
+          "close": 1529.75,
+          "volume": 2800012.0,
+          "vwap": 1527.2
+        }
+      ],
+      "intraday": [
+        {
+          "ts": "2026-11-30T15:00:00",
+          "open": 1525.16,
+          "high": 1526.69,
+          "low": 1524.55,
+          "close": 1526.08,
+          "volume": 150000.0
+        },
+        {
+          "ts": "2026-11-30T15:05:00",
+          "open": 1526.08,
+          "high": 1527.61,
+          "low": 1525.47,
+          "close": 1527.0,
+          "volume": 170000.0
+        },
+        {
+          "ts": "2026-11-30T15:10:00",
+          "open": 1527.0,
+          "high": 1528.53,
+          "low": 1526.39,
+          "close": 1527.92,
+          "volume": 190000.0
+        },
+        {
+          "ts": "2026-11-30T15:15:00",
+          "open": 1527.92,
+          "high": 1529.45,
+          "low": 1527.31,
+          "close": 1528.84,
+          "volume": 210000.0
+        },
+        {
+          "ts": "2026-11-30T15:20:00",
+          "open": 1528.84,
+          "high": 1530.37,
+          "low": 1528.23,
+          "close": 1529.76,
+          "volume": 230000.0
+        },
+        {
+          "ts": "2026-11-30T15:25:00",
+          "open": 1529.76,
+          "high": 1531.29,
+          "low": 1529.15,
+          "close": 1530.68,
+          "volume": 250000.0
+        }
+      ],
+      "baselines": [
+        {
+          "model": "prev_close",
+          "description": "Next open = last close. The yardstick to beat.",
+          "predicted": 1529.75,
+          "backtest_days": 30,
+          "hit_rate_pct": 6.7,
+          "mae_pct": 0.62,
+          "median_abs_error_pct": 0.48,
+          "p80_abs_error_pct": 0.95,
+          "bias_pct": -0.05
+        },
+        {
+          "model": "vwap30",
+          "description": "Next open = last 30 minutes' VWAP.",
+          "predicted": 1528.99,
+          "backtest_days": 30,
+          "hit_rate_pct": 10.0,
+          "mae_pct": 0.58,
+          "median_abs_error_pct": 0.44,
+          "p80_abs_error_pct": 0.9,
+          "bias_pct": -0.02,
+          "direction_right_pct": 52.0
+        },
+        {
+          "model": "ridge_gap",
+          "description": "Ridge regression of the overnight gap on end-of-day features.",
+          "predicted": 1532.5,
+          "backtest_days": 30,
+          "hit_rate_pct": 13.3,
+          "mae_pct": 0.51,
+          "median_abs_error_pct": 0.39,
+          "p80_abs_error_pct": 0.8,
+          "bias_pct": 0.03,
+          "direction_right_pct": 61.5
+        }
+      ],
+      "target_date": "2026-12-01"
+    }
+  ],
+  "context": [
+    {
+      "symbol": "NSE_NIFTY",
+      "name": "NIFTY 50",
+      "exchange": "NSE",
+      "currency": "INR",
+      "sessions": [
+        {
+          "date": "2026-11-13",
+          "open": 24226.44,
+          "high": 24371.8,
+          "low": 23986.64,
+          "close": 24131.43,
+          "volume": 4000000.0,
+          "vwap": 24163.29
+        },
+        {
+          "date": "2026-11-16",
+          "open": 24051.09,
+          "high": 24222.47,
+          "low": 23906.78,
+          "close": 24078.0,
+          "volume": 5009765.0,
+          "vwap": 24069.08
+        },
+        {
+          "date": "2026-11-17",
+          "open": 24108.01,
+          "high": 24381.52,
+          "low": 23963.36,
+          "close": 24236.1,
+          "volume": 5091157.0,
+          "vwap": 24193.66
+        },
+        {
+          "date": "2026-11-18",
+          "open": 24332.94,
+          "high": 24613.24,
+          "low": 24186.94,
+          "close": 24466.44,
+          "volume": 4169344.0,
+          "vwap": 24422.21
+        },
+        {
+          "date": "2026-11-19",
+          "open": 24488.25,
+          "high": 24672.32,
+          "low": 24341.32,
+          "close": 24525.17,
+          "volume": 3091837.0,
+          "vwap": 24512.94
+        },
+        {
+          "date": "2026-11-20",
+          "open": 24438.87,
+          "high": 24585.5,
+          "low": 24204.5,
+          "close": 24350.6,
+          "volume": 2849291.0,
+          "vwap": 24380.2
+        },
+        {
+          "date": "2026-11-23",
+          "open": 24283.05,
+          "high": 24428.75,
+          "low": 23992.58,
+          "close": 24137.4,
+          "volume": 3664701.0,
+          "vwap": 24186.24
+        },
+        {
+          "date": "2026-11-24",
+          "open": 24186.51,
+          "high": 24331.63,
+          "low": 23948.95,
+          "close": 24093.51,
+          "volume": 4788384.0,
+          "vwap": 24124.7
+        },
+        {
+          "date": "2026-11-25",
+          "open": 24186.57,
+          "high": 24361.33,
+          "low": 24041.45,
+          "close": 24216.03,
+          "volume": 5187230.0,
+          "vwap": 24206.27
+        },
+        {
+          "date": "2026-11-26",
+          "open": 24216.8,
+          "high": 24492.66,
+          "low": 24071.5,
+          "close": 24346.58,
+          "volume": 4494542.0,
+          "vwap": 24303.58
+        },
+        {
+          "date": "2026-11-27",
+          "open": 24252.95,
+          "high": 24531.31,
+          "low": 24107.43,
+          "close": 24385.0,
+          "volume": 3347175.0,
+          "vwap": 24341.25
+        },
+        {
+          "date": "2026-11-30",
+          "open": 24334.05,
+          "high": 24514.56,
+          "low": 24188.05,
+          "close": 24368.35,
+          "volume": 2800012.0,
+          "vwap": 24356.99
+        }
+      ],
+      "intraday": [],
+      "baselines": []
+    }
+  ],
+  "options": {
+    "web_search": false,
+    "notes": "Example only: illustrative numbers, not real prices.",
+    "tolerance_pct": 0.05
+  }
+}

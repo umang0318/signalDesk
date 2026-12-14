@@ -98,3 +98,10 @@ window_days = 30      # sessions of 5-minute candles each prediction learns from
 test_days = 30        # past sessions scored in the walk-forward backtest
 tolerance_pct = 0.05  # a prediction within this % of the actual open counts as a hit
 # ridge_lambda = 10   # ridge shrinkage (higher = trust the features less)
+
+[prediction_agent]
+# The prediction agent runs as its own process (`uv run prediction-agent serve`, settings in
+# prediction_agent.toml). This app only sends it data over HTTP; env PREDICTION_AGENT_URL wins.
+url = "http://127.0.0.1:5051"
+context_symbols = ["NSE_NIFTY"]  # sent as market context (skipped if no candles)
+intraday_bars = 24               # last 5-minute candles of the latest session to include
