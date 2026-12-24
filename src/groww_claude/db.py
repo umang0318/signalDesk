@@ -162,6 +162,72 @@ class Alert(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime)
 
 
+class NewsItem(Base):
+    """One announcement or article tied to a ticker, kept permanently."""
+
+    __tablename__ = "news_items"
+    __table_args__ = (UniqueConstraint("source", "external_id"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source: Mapped[str] = mapped_column(String(16))
+    external_id: Mapped[str] = mapped_column(String(80))
+    symbol: Mapped[str] = mapped_column(String(40), index=True)
+    published_at: Mapped[datetime] = mapped_column(DateTime, index=True)  # IST, naive
+    category: Mapped[str] = mapped_column(Text, default="")
+    headline: Mapped[str] = mapped_column(Text, default="")
+    url: Mapped[str] = mapped_column(Text, default="")
+
+
+class ScannerState(Base):
+    """Small JSON values the scanner remembers: universe, holidays, filters, news progress."""
+
+    __tablename__ = "scanner_state"
+    key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+
+
+class ScannerDaily(Base):
+    """Official close and market cap (in crore) per ticker and day."""
+
+    __tablename__ = "scanner_daily"
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(40), primary_key=True)
+    close: Mapped[float] = mapped_column(Float)
+    market_cap: Mapped[float] = mapped_column(Float)
+
+
+class ScannerVolume(Base):
+    """Latest volume reading per ticker and session."""
+
+    __tablename__ = "scanner_volume"
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)  # candle source
+    symbol: Mapped[str] = mapped_column(String(40), primary_key=True)
+    as_of: Mapped[datetime] = mapped_column(DateTime)
+    price: Mapped[float] = mapped_column(Float)
+    previous_close: Mapped[float | None] = mapped_column(Float, nullable=True)
+    volume: Mapped[float] = mapped_column(Float)
+    average: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ratio: Mapped[float | None] = mapped_column(Float, nullable=True)
+    sessions: Mapped[int] = mapped_column(Integer, default=0)
+    final: Mapped[bool] = mapped_column(default=False)  # read after the close
+
+
+class ScannerPick(Base):
+    """A stock that made the main list, as it looked then. Never deleted."""
+
+    __tablename__ = "scanner_picks"
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(40), primary_key=True)
+    picked_at: Mapped[datetime] = mapped_column(DateTime)  # candle time it first qualified
+    price: Mapped[float] = mapped_column(Float)
+    change_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ratio: Mapped[float] = mapped_column(Float)
+    market_cap: Mapped[float | None] = mapped_column(Float, nullable=True)
+    headline: Mapped[str] = mapped_column(Text, default="")
+    url: Mapped[str] = mapped_column(Text, default="")
+
+
 def make_engine(url: str) -> Engine:
     if url.startswith("sqlite:///"):
         db_file = url.removeprefix("sqlite:///")

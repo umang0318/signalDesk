@@ -56,6 +56,11 @@ def prediction_agent():
     )
 
 
+@bp.get("/scanner")
+def scanner():
+    return render_template("scanner.html", page="scanner")
+
+
 @bp.get("/backtest")
 def backtest():
     return render_template("backtest.html", page="backtest", strategies=all_strategies())

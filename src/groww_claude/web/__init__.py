@@ -9,6 +9,7 @@ from . import (
     journal,
     pages,
     prediction,
+    scanner,
     strategies,
     watchlists,
 )
@@ -21,6 +22,7 @@ BLUEPRINTS = [
     compare.bp,
     forecast.bp,
     prediction.bp,
+    scanner.bp,
     decisions.bp,
     journal.bp,
 ]

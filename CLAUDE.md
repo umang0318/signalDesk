@@ -71,6 +71,7 @@ Env vars override: `DATABASE_URL`, `DATA_SOURCE`, `FLASK_PORT`, `GROWW_RATE_LIMI
 | `[charges]` | Groww intraday equity: `brokerage_pct` 0.1 (max ₹20, min ₹5 per order), `stt_sell_pct` 0.025, `stamp_buy_pct` 0.003, `exchange_nse_pct` 0.00307, `exchange_bse_pct` 0.00375, `sebi_pct` 0.0001, `ipft_nse_pct` 0.0001, `gst_pct` 18 (on brokerage+exchange+SEBI+IPFT) |
 | `[strategies."<slug>"]` | default values for that strategy's params (e.g. `vwap-reins` `entry` = `vwap_pullback` / `orb_volume`) |
 | `[prediction_agent]` | `url` `http://127.0.0.1:5051` (env `PREDICTION_AGENT_URL` wins), `context_symbols` ["NSE_NIFTY"], `intraday_bars` 24. The agent's own settings are in `packages/prediction-agent/config.toml` |
+| `[scanner]` | News + volume scanner: `enabled` true, `news_sources` ["nse"], check intervals, `requests_per_minute` 60, `lookback_sessions` 20, starting filters (`min_market_cap_cr` 30000, `volume_multiple` 2, `only_up` true) |
 | `[debug]` | `trace` false, `trace_sql` false (env `GROWW_TRACE` / `GROWW_TRACE_SQL` win): execution trace, see DEBUGGING.md |
 | `[logging]` | `level` INFO; `console` true; `file` `logs/groww-claude.log` (`""` = off); `max_bytes` 5 MB; `backup_count` 5; `format`; `[logging.levels]` per-logger overrides (`werkzeug` WARNING, `groww_claude.access` INFO) |
 
@@ -127,6 +128,11 @@ src/groww_claude/
                        per closed session + next_open/gap), models.py (prev_close, vwap30,
                        median_gap, ridge_gap), walkforward.py (walk_forward, summarize,
                        LADDER), service.run_forecast, page.py (PAGE_PARAMS, model_param)
+  scanner/             News + volume scanner (rules only, no LLM): nse.py (NSE public files +
+                       announcement search), news.py (NEWS_SOURCES registry, is_routine),
+                       calendar.py (holidays, sessions, news window), volume.py (measure),
+                       rules.py (evaluate, classify), store.py, service.py (Scanner.run_once,
+                       background thread started only by app.main())
   prediction.py        Adapter to the standalone prediction agent: build_input() turns
                        cached candles + every forecast/ model (as baselines with walk-
                        forward records) into prediction_agent.contract.PredictionInput
@@ -151,9 +157,9 @@ tests/test_app.py      ~76 tests; tests/test_prediction_agent_page.py adapter + 
 ```
 
 All JSON APIs return `{"data": …, "error": …}`. Routes: `/`, `/watchlists`,
-`/strategies/<slug>`, `/compare`, `/next-open`, `/prediction-agent`, `/backtest`, `/journal`; `/api/profile|funds|holdings|positions`,
+`/strategies/<slug>`, `/compare`, `/next-open`, `/scanner`, `/prediction-agent`, `/backtest`, `/journal`; `/api/profile|funds|holdings|positions`,
 `/api/reconnect`, `/api/watchlists[...]` (+ `/import-account`),
-`/api/strategies/<slug>/scan|chart`, `/api/compare`, `/api/next-open`, `/api/prediction-agent/health|jobs[/<id>]`, `/api/backtest`, `/api/decisions`, `/api/journal[...]`
+`/api/strategies/<slug>/scan|chart`, `/api/compare`, `/api/next-open`, `/api/scanner[/filters|/watchlist|/lookup|/scan|/history]`, `/api/prediction-agent/health|jobs[/<id>]`, `/api/backtest`, `/api/decisions`, `/api/journal[...]`
 (+ `PUT /<id>`, `POST /<id>/product`).
 
 ## Features and their exact behaviour
@@ -239,6 +245,17 @@ falls back to median gap with < 10 rows, clipped to training gap range). The UI 
 that ±0.05% is rarely achievable (gaps are driven by after-hours news). Defaults:
 config.toml `[next_open]`. Saves nothing.
 
+**News + volume scanner** (`/scanner`, sidebar under Analysis; `scanner/`; README has the
+rules): Nifty 500 stocks with fresh non-routine NSE announcements (since the previous close) and
+volume >= 2x the 20-session same-time average, market cap > ₹30,000 cr, price above the previous
+official close. Tabs: News + volume (main, next-session news after the close), Unusual volume (any
+stock passing the volume rule, news or not), Saved shortlists (`scanner_picks`, never deleted),
+Stock lookup (`Scanner.lookup`, any NSE ticker, saves no reading); scope = Nifty 500 or one watchlist
+(`Scanner.scope`, saved in `scanner_state`); failing tickers with reasons on demand. `run_once()` is idempotent, so a restart
+catches up on news from the last successful sync and prepares the next session. Never treat an
+NSE failure as "no news": raise NseError so it shows on the page. Tests call `run_once()`;
+`create_app()` must not start the thread. Volume checks use at most `requests_per_minute`.
+
 **Prediction agent** (`/prediction-agent`, sidebar under Analysis): a Claude agent
 (Agent SDK) predicts each ticker's next open with range, confidence and reasoning. The agent
 is a **separate package and process** (`packages/prediction-agent`, `uv run prediction-agent
@@ -296,6 +313,8 @@ Never pass secrets as attributes.
   README "Adding a strategy". Subclass an existing strategy for variants.
 - **Data source**: implement `fetch(symbol, start, end) -> list[Bar]` with `name` and
   `max_days_per_request`; `register_source(SourceSpec(name, label, factory, uses_api))`.
+- **News source**: class with `name` and `fetch(start, end) -> list[NewsRecord]` (ticker already
+  resolved), `register_news_source(name, factory)`, then list it in `[scanner] news_sources`.
 - **Next-open model**: subclass `forecast.base.OpenModel` in a module of `forecast/`,
   `@register_model`, implement `predict(train, today) -> price` (train = earlier sessions with
   `gap`; never peek at `today["next_open"]`). Appears in the dropdown and comparison.

@@ -1,0 +1,260 @@
+{% extends "base.html" %}
+{% block title %}News + volume scanner · {{ app_name }}{% endblock %}
+{% block head %}
+<style>
+  td.news { text-align:left; white-space:normal; min-width:320px; max-width:560px; }
+  td.news details { margin-top:4px; } td.news .item + .item { margin-top:6px; }
+  .why { display:flex; gap:4px; flex-wrap:wrap; }
+  .status { font-size:12px; color:var(--muted); margin:10px 0 0; }
+  .tabs { display:flex; gap:4px; flex-wrap:wrap; grid-column:1 / -1; border-bottom:1px solid var(--line); }
+  .tabs button { border:0; border-bottom:2px solid transparent; border-radius:0; background:none; color:var(--muted); padding:8px 14px; }
+  .tabs button[aria-selected="true"] { color:var(--text); border-color:var(--accent); font-weight:600; }
+  .panel { display:contents; } .panel[hidden] { display:none; }
+  .days td.bar { width:55%; min-width:180px; } .days .track { position:relative; height:12px; }
+  .days .fill { height:100%; border-radius:0 4px 4px 0; background:var(--muted); opacity:.45; }
+  .days tr.now .fill { background:var(--accent); opacity:1; } .days tr.now td { font-weight:600; }
+  .days .usual { position:absolute; top:-7px; bottom:-7px; width:2px; background:var(--text); opacity:.55; }
+  .facts { display:grid; gap:10px; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); margin-bottom:14px; }
+  .facts .k { font-size:12px; color:var(--muted); } .facts .v { font-size:18px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .empty { color:var(--muted); }
+</style>
+{% endblock %}
+{% block body %}
+<header><h1>News + volume scanner</h1>
+  <span class="muted">Stocks with fresh exchange announcements and unusually high volume. Alerts only.</span></header>
+<main>
+  <section class="wide" id="controls">
+    <form id="filters" class="row">
+      <label class="field" title="Scan the whole Nifty 500, or only one of your watchlists">Stocks to scan<select id="scope" style="width:190px"><option value="">Nifty 500</option></select></label>
+      <label class="field">Market cap above (₹ crore)<input name="min_market_cap_cr" type="number" min="0" step="any" style="width:150px"></label>
+      <label class="field" title="Volume so far today against the 20-session average by the same time of day">Volume at least (× usual)<input name="volume_multiple" type="number" min="0.1" max="100" step="any" style="width:130px"></label>
+      <label class="field" title="Compared with the previous close">Price<span style="display:flex;align-items:center;gap:6px;height:32px;color:var(--text)">
+        <input type="checkbox" name="only_up" style="width:auto"> Only stocks that are up</span></label>
+      <button class="primary">Apply filters</button>
+      <label class="field">View<span style="display:flex;align-items:center;gap:6px;height:32px;color:var(--text)">
+        <input type="checkbox" id="show_failing" style="width:auto"> Show failing tickers</span></label>
+      <button type="button" id="scan">Scan now</button>
+      <button type="button" id="notify">Turn on notifications</button>
+    </form>
+    <p class="status" id="status">Loading…</p>
+    <p class="err" id="errors" style="margin:6px 0 0"></p>
+  </section>
+  <div class="tabs" role="tablist">
+    <button role="tab" id="tab-news" data-tab="news" aria-controls="panel-news">News + volume</button>
+    <button role="tab" id="tab-volume" data-tab="volume" aria-controls="panel-volume">Unusual volume</button>
+    <button role="tab" id="tab-saved" data-tab="saved" aria-controls="panel-saved">Saved shortlists</button>
+    <button role="tab" id="tab-lookup" data-tab="lookup" aria-controls="panel-lookup">Stock lookup</button>
+  </div>
+  <div class="panel" role="tabpanel" id="panel-news" aria-labelledby="tab-news">
+    <section class="wide" id="main-list"></section>
+    <section class="wide" id="upcoming" hidden></section>
+    <section class="wide" id="failing" hidden></section>
+  </div>
+  <div class="panel" role="tabpanel" id="panel-volume" aria-labelledby="tab-volume" hidden>
+    <section class="wide" id="unusual"></section>
+    <section class="wide" id="unusual-failing" hidden></section>
+  </div>
+  <div class="panel" role="tabpanel" id="panel-saved" aria-labelledby="tab-saved" hidden>
+    <section class="wide" id="history"></section>
+  </div>
+  <div class="panel" role="tabpanel" id="panel-lookup" aria-labelledby="tab-lookup" hidden>
+    <section class="wide">
+      <h2>Is this stock's volume unusual?</h2>
+      <form id="lookup" class="row">
+        <label class="field">NSE ticker<input name="symbol" placeholder="RELIANCE" required autocomplete="off" style="width:180px"></label>
+        <button class="primary">Check volume</button>
+      </form>
+      <div id="lookup-out" style="margin-top:14px"></div>
+    </section>
+  </div>
+</main>
+{% endblock %}
+{% block scripts %}
+<script>
+const REFRESH_MS = 30000;
+const form = $("#filters");
+let snap = null, dirty = false;
+const dash = (v, f) => v == null ? "—" : f(v);
+const day = (iso) => new Date(iso.length > 10 ? iso : iso + "T00:00").toLocaleDateString("en-IN", {weekday: "short", day: "numeric", month: "short"});
+const clock = (iso) => iso.slice(11, 16);
+const when = (iso) => `${day(iso)} ${clock(iso)}`;
+const cr = (v) => dash(v, x => `₹${Math.round(x).toLocaleString("en-IN")} cr`);
+const pctCell = (v) => `<td class="${pnlCls(v)}">${dash(v, x => `${x > 0 ? "+" : ""}${x.toFixed(2)}%`)}</td>`;
+const link = (url, text) => /^https:\/\//.test(url || "") ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>` : esc(text);
+
+function item(n) {
+  return `<div class="item"><span class="muted">${esc(when(n.published_at))} · ${esc(n.category)}</span><br>${link(n.url, n.headline)}</div>`;
+}
+function newsCell(news) {
+  if (!news.length) return `<td class="news muted">No fresh news</td>`;
+  const rest = news.slice(1);
+  return `<td class="news" data-sort-value="${esc(news[0].published_at)}">${item(news[0])}${rest.length ? `<details><summary class="muted">${rest.length} more</summary>${rest.map(item).join("")}</details>` : ""}</td>`;
+}
+const NAMES = {news: "fresh news", volume: "volume", market_cap: "market cap", up: "price up"};
+function why(rules, newsMatters) {
+  const bad = Object.entries(rules).filter(([k, ok]) => ok !== true && (newsMatters || k !== "news"));
+  return `<td class="l"><span class="why">${bad.map(([k, ok]) => `<span class="pill ${ok === null ? "warn" : ""}">${ok === null ? "Not known yet" : "Fails"}: ${NAMES[k]}</span>`).join("")}</span></td>`;
+}
+const shares = (v) => dash(v, x => Math.round(x).toLocaleString("en-IN"));
+function stockTable(rows, {reasons = false, volume = true, counts = false} = {}) {
+  return `<div class="table-wrap"><table><thead><tr><th>Ticker</th><th>Price ₹</th><th>Change</th><th>Volume × usual</th>
+    ${counts ? '<th>Volume today</th><th title="Average of the last 20 sessions by the same time of day">Usual by now</th>' : ""}
+    ${volume ? "<th>As of</th>" : ""}<th>Market cap</th>${reasons ? '<th class="l">Why it fails</th>' : ""}<th class="l">News</th></tr></thead><tbody>
+    ${rows.map(r => `<tr><td title="${esc(r.name)}"><b>${esc(r.symbol)}</b>${r.split_suspect ? ' <span class="pill warn" title="A change this large can be a split or bonus issue">check for split</span>' : ""}</td>
+      <td>${dash(r.price, fmt)}</td>${pctCell(r.change_pct)}<td data-sort-value="${r.ratio ?? ""}">${dash(r.ratio, x => `${x.toFixed(2)}×`)}</td>
+      ${counts ? `<td>${shares(r.volume)}</td><td>${shares(r.average_volume)}</td>` : ""}
+      ${volume ? `<td>${dash(r.as_of, clock)}</td>` : ""}<td data-sort-value="${r.market_cap ?? ""}">${cr(r.market_cap)}</td>
+      ${reasons ? why(r.rules, !counts) : ""}${newsCell(r.news)}</tr>`).join("")}</tbody></table></div>`;
+}
+const block = (title, note, body) => `<h2>${title}</h2><p class="muted" style="font-size:12px;margin:0 0 8px">${note}</p>${body}`;
+const empty = (text) => `<span class="empty">${text}</span>`;
+
+// innerHTML is replaced only when it changes, so open "more" rows survive a refresh.
+function put(id, html) { const el = $(id); if (el._html !== html) { el._html = html; el.innerHTML = html; } }
+
+function render() {
+  const d = snap, s = d.status, after = !d.market_open;
+  put("#main-list", block(`Shortlist for ${esc(day(d.session))}: ${d.main.length}`,
+    `Fresh news since the previous close and every filter passed.${after ? " The market is closed, so this is the full-day view." : ""}`,
+    d.main.length ? stockTable(d.main) : empty("No stock passes every rule.")));
+  $("#upcoming").hidden = !after;
+  if (after) put("#upcoming", block(`News for the next session, ${esc(day(d.next_session))}: ${d.upcoming.length}`,
+    `Published since the last close. Price, change and volume are from ${esc(day(d.session))}. Filters aren't applied here.`,
+    d.upcoming.length ? stockTable(d.upcoming, {volume: false}) : empty("No news yet.")));
+  const failing = d.failing.filter(r => r.rules.news);
+  put("#failing", block(`Failing tickers: ${failing.length}`, "Has fresh news but misses at least one other rule.",
+    failing.length ? stockTable(failing, {reasons: true}) : empty("None.")));
+  const passes = (r) => r.rules.market_cap && r.rules.up;
+  const unusual = d.unusual.filter(passes), missed = d.unusual.filter(r => !passes(r));
+  $("#tab-volume").textContent = `Unusual volume (${unusual.length})`;
+  $("#tab-news").textContent = `News + volume (${d.main.length})`;
+  put("#unusual", block(`Unusual volume on ${esc(day(d.session))}: ${unusual.length}`,
+    `At least ${d.filters.volume_multiple}× the usual volume by the same time of day, with or without news. The market cap and price filters apply.`,
+    unusual.length ? stockTable(unusual, {counts: true}) : empty("No stock passes the filters at this volume.")
+      + (missed.length ? empty(` ${missed.length} more ${missed.length === 1 ? "has" : "have"} unusual volume but ${missed.length === 1 ? "misses" : "miss"} a filter: tick "Show failing tickers".`) : "")));
+  put("#unusual-failing", block(`Unusual volume, but misses a filter: ${missed.length}`, "Too small, or not up on the day.",
+    missed.length ? stockTable(missed, {counts: true, reasons: true}) : empty("None.")));
+  showFailing();
+  const checked = after ? `${s.volume_final} of ${s.stocks} read after the close` : `${s.volume_checked} of ${s.stocks} read`;
+  const w = d.watchlist;
+  $("#scope").value = w ? String(w.id) : "";
+  $("#status").textContent = [w ? `Watchlist: ${w.name}` : "Nifty 500", s.running ? s.activity : "Scanner isn't running",
+    `News up to ${s.news_synced ? when(s.news_synced) : "—"}`, `Volume: ${checked}`].join(" · ");
+  const skipped = w && w.skipped.length ? [`Not scanned, because only NSE stocks are covered: ${w.skipped.join(", ")}`] : [];
+  $("#errors").textContent = [...s.errors, ...skipped].join("\n");
+  if (!dirty) {
+    form.min_market_cap_cr.value = d.filters.min_market_cap_cr;
+    form.volume_multiple.value = d.filters.volume_multiple;
+    form.only_up.checked = d.filters.only_up;
+  }
+  announce();
+}
+
+// One notification per stock per day, and another only when newer news arrives.
+function announce() {
+  if (!snap.market_open || !window.Notification || Notification.permission !== "granted") return;
+  let seen = {};
+  try { seen = JSON.parse(localStorage.getItem("scanner_seen")) || {}; } catch {}
+  if (seen.day !== snap.session) seen = {day: snap.session, news: {}};
+  const fresh = snap.main.filter(r => (seen.news[r.symbol] ?? 0) < Math.max(...r.news.map(n => n.id)));
+  if (!fresh.length) return;
+  fresh.forEach(r => seen.news[r.symbol] = Math.max(...r.news.map(n => n.id)));
+  try { localStorage.setItem("scanner_seen", JSON.stringify(seen)); } catch {}
+  if (fresh.length > 3) new Notification(`${fresh.length} stocks with news and high volume`, {body: fresh.map(r => r.symbol).join(", ")});
+  else fresh.forEach(r => new Notification(`${r.symbol}: news and ${r.ratio.toFixed(1)}× volume`, {body: r.news[0].headline.slice(0, 180)}));
+}
+
+function showFailing() {
+  for (const id of ["#failing", "#unusual-failing"]) $(id).hidden = !$("#show_failing").checked;
+}
+function openTab(name) {
+  if (!document.getElementById(`tab-${name}`)) name = "news";
+  document.querySelectorAll("[data-tab]").forEach(b => {
+    const on = b.dataset.tab === name;
+    b.setAttribute("aria-selected", on);
+    $(`#panel-${b.dataset.tab}`).hidden = !on;
+  });
+}
+
+async function load() {
+  const {data, error} = await api("/api/scanner").catch(() => ({error: "Can't reach SignalDesk. Is the server running?"}));
+  if (error) { $("#errors").textContent = error; return; }
+  snap = data; render();
+}
+async function loadHistory() {
+  const {data, error} = await api("/api/scanner/history").catch(() => ({error: "Couldn't load the saved shortlists"}));
+  if (error) { put("#history", `<h2>Saved shortlists</h2><span class="err">${esc(error)}</span>`); return; }
+  put("#history", block("Saved shortlists", `Each stock as it looked when it first made the list, and how it did after that.${data.latest_day ? ` Latest close: ${esc(day(data.latest_day))}.` : ""}`,
+    data.picks.length ? `<div class="table-wrap"><table><thead><tr><th>Day</th><th class="l">Ticker</th><th>Listed at</th><th>Price ₹</th><th>Change then</th><th>Volume × usual</th>
+      <th>Day's close ₹</th><th>To day's close</th><th>Latest close ₹</th><th>To latest</th><th class="l">News</th></tr></thead><tbody>${data.picks.map(p => `<tr><td data-sort-value="${esc(p.day)}">${esc(day(p.day))}</td>
+      <td class="l"><b>${esc(p.symbol)}</b></td><td>${clock(p.picked_at)}</td><td>${fmt(p.price)}</td>${pctCell(p.change_pct)}<td>${p.ratio.toFixed(2)}×</td>
+      <td>${dash(p.day_close, fmt)}</td>${pctCell(p.to_close_pct)}<td>${dash(p.latest_close, fmt)}</td>${pctCell(p.to_latest_pct)}<td class="news">${link(p.url, p.headline)}</td></tr>`).join("")}</tbody></table></div>`
+    : empty("Nothing saved yet.")));
+}
+
+form.addEventListener("input", (e) => { if (e.target.name) dirty = true; });
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const {data, error} = await api("/api/scanner/filters", {method: "PUT", json: {
+    min_market_cap_cr: form.min_market_cap_cr.value, volume_multiple: form.volume_multiple.value, only_up: form.only_up.checked}});
+  if (error) { $("#errors").textContent = error; return; }
+  dirty = false; snap = data; render(); loadHistory();
+});
+$("#scope").addEventListener("change", async (e) => {
+  const {data, error} = await api("/api/scanner/watchlist", {method: "PUT", json: {watchlist: e.target.value || null}});
+  if (error) { $("#errors").textContent = error; return; }
+  snap = data; render();
+});
+async function loadScopes() {
+  const {data} = await api("/api/watchlists");
+  $("#scope").innerHTML = `<option value="">Nifty 500</option>` + (data || []).map(w => `<option value="${w.id}">${esc(w.name)} (${w.symbols.length})</option>`).join("");
+  if (snap) $("#scope").value = snap.watchlist ? String(snap.watchlist.id) : "";
+}
+
+const fact = (k, v) => `<div><div class="k">${k}</div><div class="v">${v}</div></div>`;
+function lookupHtml(d) {
+  const r = d.row;
+  if (!r) return empty(`No candles for ${esc(d.symbol)} on ${esc(day(d.session))}. Check the ticker, or try again once the first 5-minute candle closes.`);
+  const top = Math.max(r.volume, ...d.history.map(h => h.volume), 1), usual = r.average_volume;
+  const line = usual == null ? "" : `<span class="usual" style="left:${100 * usual / top}%"></span>`;
+  const row = (label, iso, v, now) => `<tr class="${now ? "now" : ""}"><td data-sort-value="${esc(iso)}">${esc(label)}</td><td>${shares(v)}</td>
+    <td>${usual ? `${(v / usual).toFixed(2)}×` : "—"}</td><td class="bar" title="${esc(label)}: ${shares(v)} shares"><div class="track"><div class="fill" style="width:${100 * v / top}%"></div>${line}</div></td></tr>`;
+  const verdict = r.ratio == null ? `Not enough history: ${d.sessions} past sessions, ${d.min_sessions} needed.`
+    : r.ratio >= d.multiple ? `Yes: ${r.ratio.toFixed(2)}× the usual volume by ${clock(r.as_of)}.`
+    : `No: ${r.ratio.toFixed(2)}× the usual volume by ${clock(r.as_of)}. Your setting for unusual is ${d.multiple}×.`;
+  return `<h2>${esc(d.symbol)} on ${esc(day(d.session))}</h2><p style="margin:0 0 12px"><b>${verdict}</b></p>
+    <div class="facts">${fact("Volume so far", shares(r.volume))}${fact("Usual by this time", shares(usual))}${fact("Price", dash(r.price, x => `₹${fmt(x)}`))}
+      ${fact("Change", `<span class="${pnlCls(r.change_pct)}">${dash(r.change_pct, x => `${x > 0 ? "+" : ""}${x.toFixed(2)}%`)}</span>`)}${fact("Market cap", cr(r.market_cap))}</div>
+    <p class="muted" style="font-size:12px;margin:0 0 8px">Volume traded by ${clock(r.as_of)} on each day. The vertical line is the usual level, the average of the ${d.sessions} earlier sessions.</p>
+    <div class="table-wrap"><table class="days"><thead><tr><th>Day</th><th>Volume</th><th>× usual</th><th></th></tr></thead><tbody>
+    ${row(day(d.session), d.session, r.volume, true)}${d.history.map(h => row(day(h.day), h.day, h.volume, false)).join("")}</tbody></table></div>
+    <h2 style="margin-top:16px">Fresh news</h2>${r.news.length ? r.news.map(item).join("") : empty("No fresh announcement.")}`;
+}
+$("#lookup").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const button = $("#lookup button"), out = $("#lookup-out");
+  button.disabled = true; button.textContent = "Checking…";
+  const {data, error} = await api(`/api/scanner/lookup?symbol=${encodeURIComponent(e.target.symbol.value)}`).catch(() => ({error: "Can't reach SignalDesk. Is the server running?"}));
+  button.disabled = false; button.textContent = "Check volume";
+  out.innerHTML = error ? `<span class="err">${esc(error)}</span>` : lookupHtml(data);
+});
+$("#show_failing").addEventListener("change", (e) => {
+  try { localStorage.setItem("scanner_failing", e.target.checked ? "1" : "0"); } catch {}
+  showFailing();
+});
+document.querySelector(".tabs").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-tab]");
+  if (b) { history.replaceState(null, "", `#${b.dataset.tab}`); openTab(b.dataset.tab); }
+});
+window.addEventListener("hashchange", () => openTab(location.hash.slice(1)));
+$("#scan").addEventListener("click", async () => { await api("/api/scanner/scan", {method: "POST"}); setTimeout(load, 1500); });
+function notifyLabel() {
+  const p = window.Notification ? Notification.permission : "unsupported";
+  $("#notify").textContent = {granted: "Notifications on", denied: "Notifications blocked", unsupported: "Notifications unsupported"}[p] || "Turn on notifications";
+}
+$("#notify").addEventListener("click", async () => { if (window.Notification) await Notification.requestPermission(); notifyLabel(); if (snap) announce(); });
+try { $("#show_failing").checked = localStorage.getItem("scanner_failing") === "1"; } catch {}
+openTab(location.hash.slice(1)); notifyLabel(); loadScopes(); load(); loadHistory();
+setInterval(load, REFRESH_MS); setInterval(loadHistory, 5 * 60000);
+</script>
+{% endblock %}

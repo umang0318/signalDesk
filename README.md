@@ -238,6 +238,9 @@ src/groww_claude/
                      models.py (previous close, last-30-min VWAP, median gap, ridge),
                      walkforward.py (walk-forward backtest + hit-rate/error stats),
                      service.py (run over tickers), page.py (page settings)
+  scanner/           News + volume scanner: nse.py (public NSE data), news.py (news source
+                     registry, routine filter), calendar.py, volume.py, rules.py, store.py,
+                     service.py (catch-up, background loop, page data)
   portfolio.py       Rules across tickers (daily loss cap), used by backtests and live scans
   marketdata.py      Candle sources (registry) + database cache (incremental downloads)
   broker.py          Read-only Groww client: rate limits per request type, retries
@@ -406,6 +409,43 @@ price** from 5-minute candles only, and backtests that prediction walk-forward.
   of `forecast/`. It appears in the dropdown and the comparison automatically.
 - API: `POST /api/next-open` `{"watchlist" | "symbols", "source", "params": {...}}`.
   Read-only: no orders, nothing saved.
+
+## News + volume scanner
+
+`/scanner` (sidebar, Analysis). Shortlists Nifty 500 stocks that have **fresh news and unusually
+high volume**. Plain rules, no LLM; alerts only, no orders. Requirements and answers:
+`docs/news-volume-scanner-requirement-gathering.md`.
+
+- **Rules** (main list = all of them): a non-routine announcement since the previous close
+  (15:30 IST); volume so far today at least 2x the 20-session average *by the same time of day*;
+  market cap above ₹30,000 crore; price above the previous official close. Market cap, volume
+  multiple and "only up" can be changed on the page (saved in the database).
+- **Tabs**: *News + volume* (the main list; after the close also news that counts for the next
+  session), *Unusual volume* (every stock at unusual volume, with or without news, showing volume
+  today and usual volume by the same time; market cap and price filters apply) *Saved
+  shortlists*, and *Stock lookup* (any NSE ticker: today's volume against each of the last 20
+  sessions by the same time; works whatever is being scanned). "Show failing tickers" adds the stocks that miss a rule, with reasons.
+- **Stocks to scan**: the Nifty 500, or only one of your watchlists (its stocks may be outside the
+  Nifty 500; all are checked every 5 minutes). While a watchlist is chosen, other stocks aren't
+  scanned or shortlisted. BSE-only entries are skipped and named on the page.
+- **News**: NSE's corporate announcements, fetched every 5 minutes as JSON from the date-range
+  search behind NSE's announcements page. It is public but not a documented API, so a failure is
+  shown on the page and retried. Routine filings (trading window, newspaper copies, postal
+  ballots, ...) are ignored; the lists are in `scanner/config.py`.
+- **Restart**: the scanner runs while the server is up. After any downtime it fetches all news
+  since its last successful sync (up to `catchup_days`), completes the last session's readings
+  and downloads the history the next session needs.
+- **Volume checks**: stocks with news every 5 minutes, other large companies every 15, the rest
+  every 30, within `requests_per_minute`. The first run downloads history for all 500 stocks and
+  takes about 10 minutes. If Groww refuses (e.g. the key isn't approved today) it pauses and
+  retries with growing gaps; **Scan now** retries at once.
+- **Notifications** need the page open in a browser tab, during market hours: one per stock per
+  day, and another only when newer news arrives.
+- **Saved shortlists**: each stock as it looked when it first made the list, then the day's
+  official close and the latest one.
+- **Market caps and closes** come from NSE's daily file (previous trading day).
+- Settings: `config.toml` `[scanner]`. A news site = a class with `fetch(start, end)` registered
+  with `register_news_source` in `scanner/news.py`.
 
 ## Backtest charges
 

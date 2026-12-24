@@ -208,6 +208,7 @@ def main() -> None:
             app = create_app()
     if trace.enabled():
         log.info("Trace mode on: every request below is traced stage by stage")
+    app.extensions["services"].scanner.start()  # no-op if [scanner] enabled = false
     # Bind to localhost only: this page shows private account data. From here Werkzeug's
     # threaded dev server owns the process: one thread per incoming request.
     app.run(host="127.0.0.1", port=settings.port, debug=False)

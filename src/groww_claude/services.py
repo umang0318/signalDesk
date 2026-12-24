@@ -11,10 +11,11 @@ from sqlalchemy.orm import sessionmaker
 from . import trace
 from .broker import ReadOnlyGroww
 from .config import load_settings
-from .db import describe, init_db, make_engine
+from .db import Watchlist, describe, init_db, make_engine
 from .jobs import JobRunner
 from .live import chart_data, scan  # noqa: F401 - re-exported for callers/tests
 from .marketdata import SOURCES, CandleStore, now_ist
+from .scanner import Scanner, ScannerConfig
 from .signals import label_signals  # noqa: F401 - re-exported
 
 log = logging.getLogger(__name__)
@@ -35,9 +36,11 @@ class Services:
         self.db_label: str | None = None
         self._session: sessionmaker | None = None
         self._lock = threading.Lock()
+        self._scanner_lock = threading.Lock()
         self._on_init = on_init
         self.clock = now_ist
         self.jobs = JobRunner()  # background work, e.g. journal uploads
+        self._scanner: Scanner | None = None
 
     @property
     def Session(self) -> sessionmaker:  # noqa: N802 - reads like a class
@@ -69,6 +72,27 @@ class Services:
             'then `createdb groww`), or set `backend = "sqlite"` in config.toml to use '
             "a local SQLite file. Details: " + "; ".join(errors)
         )
+
+    @property
+    def scanner(self) -> Scanner:
+        """The news + volume scanner. Its background loop only runs once started."""
+        with self._scanner_lock:
+            if self._scanner is None:
+                cfg = load_settings()
+                self._scanner = Scanner(
+                    ScannerConfig.from_dict(cfg.scanner),
+                    lambda: self.Session,
+                    lambda: self.store(cfg.data_source),
+                    source=cfg.data_source,
+                    clock=lambda: self.clock(),
+                    watchlist=self._watchlist_symbols,
+                )
+            return self._scanner
+
+    def _watchlist_symbols(self, wid: int) -> tuple[str, list[str]] | None:
+        with self.Session() as s:
+            w = s.get(Watchlist, wid)
+            return (w.name, w.symbols) if w else None
 
     @property
     def settings(self):

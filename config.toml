@@ -99,6 +99,25 @@ test_days = 30        # past sessions scored in the walk-forward backtest
 tolerance_pct = 0.05  # a prediction within this % of the actual open counts as a hit
 # ridge_lambda = 10   # ridge shrinkage (higher = trust the features less)
 
+# News + volume scanner page (/scanner). Runs in the background while the server is up; after
+# a restart it catches up on missed announcements and prepares the next session.
+[scanner]
+enabled = true
+news_sources = ["nse"]        # exchange announcements; more can be registered in scanner/news.py
+news_minutes = 5              # how often to look for new announcements
+volume_minutes_news = 5       # how often to check volume: stocks with fresh news...
+volume_minutes_large = 15     # ...other stocks above the market-cap filter...
+volume_minutes_rest = 30      # ...and the rest of the Nifty 500
+requests_per_minute = 60      # the scanner's share of the `historical` limit above
+lookback_sessions = 20        # "usual" volume = average of this many sessions, same time of day
+min_sessions = 10             # no volume verdict with fewer past sessions than this
+catchup_days = 30             # furthest back a restart looks for missed news
+# Starting filters; changes made on the page are saved in the database and win.
+min_market_cap_cr = 30000     # in crore rupees
+volume_multiple = 2.0
+only_up = true                # price above the previous close
+# routine_categories / routine_text: filings to ignore (defaults in scanner/config.py)
+
 [prediction_agent]
 # The prediction agent runs as its own process (`uv run prediction-agent serve`, settings in
 # prediction_agent.toml). This app only sends it data over HTTP; env PREDICTION_AGENT_URL wins.

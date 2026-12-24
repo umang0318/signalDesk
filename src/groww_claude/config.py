@@ -107,6 +107,8 @@ class Settings:
     next_open_defaults: dict = field(default_factory=dict)
     # [prediction_agent] table: where the separate agent process listens, what to send it.
     prediction_agent: dict = field(default_factory=dict)
+    # [scanner] table: news + volume scanner (parsed by scanner.ScannerConfig).
+    scanner: dict = field(default_factory=dict)
     # [debug] table: opt-in execution trace (see trace.py). Env GROWW_TRACE / GROWW_TRACE_SQL win.
     trace: bool = False
     trace_sql: bool = False
@@ -184,6 +186,7 @@ def load_settings(path: Path | None = None) -> Settings:
         },
         next_open_defaults=dict(raw.get("next_open") or {}),
         prediction_agent=dict(raw.get("prediction_agent") or {}),
+        scanner=dict(raw.get("scanner") or {}),
         trace=_flag("GROWW_TRACE", debug.get("trace", False)),
         trace_sql=_flag("GROWW_TRACE_SQL", debug.get("trace_sql", False)),
     )
