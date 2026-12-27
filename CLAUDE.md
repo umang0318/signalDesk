@@ -159,7 +159,7 @@ tests/test_app.py      ~76 tests; tests/test_prediction_agent_page.py adapter + 
 All JSON APIs return `{"data": …, "error": …}`. Routes: `/`, `/watchlists`,
 `/strategies/<slug>`, `/compare`, `/next-open`, `/scanner`, `/prediction-agent`, `/backtest`, `/journal`; `/api/profile|funds|holdings|positions`,
 `/api/reconnect`, `/api/watchlists[...]` (+ `/import-account`),
-`/api/strategies/<slug>/scan|chart`, `/api/compare`, `/api/next-open`, `/api/scanner[/filters|/watchlist|/lookup|/scan|/history]`, `/api/prediction-agent/health|jobs[/<id>]`, `/api/backtest`, `/api/decisions`, `/api/journal[...]`
+`/api/strategies/<slug>/scan|chart`, `/api/compare`, `/api/next-open`, `/api/scanner[/filters|/watchlist|/lookup|/scan|/notifications|/history]`, `/api/prediction-agent/health|jobs[/<id>]`, `/api/backtest`, `/api/decisions`, `/api/journal[...]`
 (+ `PUT /<id>`, `POST /<id>/product`).
 
 ## Features and their exact behaviour
@@ -253,7 +253,8 @@ stock passing the volume rule, news or not), Saved shortlists (`scanner_picks`, 
 Stock lookup (`Scanner.lookup`, any NSE ticker, saves no reading); scope = Nifty 500 or one watchlist
 (`Scanner.scope`, saved in `scanner_state`); failing tickers with reasons on demand. `run_once()` is idempotent, so a restart
 catches up on news from the last successful sync and prepares the next session. Never treat an
-NSE failure as "no news": raise NseError so it shows on the page. Tests call `run_once()`;
+NSE failure as "no news": raise NseError so it shows on the page. User-facing events go through
+`Scanner.note()` (app log + the page's Recent activity). Tests call `run_once()`;
 `create_app()` must not start the thread. Volume checks use at most `requests_per_minute`.
 
 **Prediction agent** (`/prediction-agent`, sidebar under Analysis): a Claude agent

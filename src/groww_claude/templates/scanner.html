@@ -16,6 +16,11 @@
   .days .usual { position:absolute; top:-7px; bottom:-7px; width:2px; background:var(--text); opacity:.55; }
   .facts { display:grid; gap:10px; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); margin-bottom:14px; }
   .facts .k { font-size:12px; color:var(--muted); } .facts .v { font-size:18px; font-weight:600; font-variant-numeric:tabular-nums; }
+  #toasts { position:fixed; right:20px; bottom:20px; display:grid; gap:8px; z-index:20; max-width:380px; }
+  #toasts div { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--accent); border-radius:8px; padding:10px 14px; box-shadow:0 4px 16px rgba(0,0,0,.18); }
+  #toasts div.bad { border-left-color:var(--bad); }
+  #activity ul { list-style:none; margin:8px 0 0; padding:0; max-height:220px; overflow-y:auto; font-size:13px; }
+  #activity li { padding:3px 0; } #activity summary { cursor:pointer; font-size:13px; }
   .empty { color:var(--muted); }
 </style>
 {% endblock %}
@@ -38,6 +43,7 @@
     </form>
     <p class="status" id="status">Loading…</p>
     <p class="err" id="errors" style="margin:6px 0 0"></p>
+    <details id="activity" style="margin-top:10px"><summary>Recent activity</summary><ul id="events"></ul></details>
   </section>
   <div class="tabs" role="tablist">
     <button role="tab" id="tab-news" data-tab="news" aria-controls="panel-news">News + volume</button>
@@ -68,6 +74,7 @@
     </section>
   </div>
 </main>
+<div id="toasts" role="status" aria-live="polite"></div>
 {% endblock %}
 {% block scripts %}
 <script>
@@ -142,12 +149,31 @@ function render() {
     `News up to ${s.news_synced ? when(s.news_synced) : "—"}`, `Volume: ${checked}`].join(" · ");
   const skipped = w && w.skipped.length ? [`Not scanned, because only NSE stocks are covered: ${w.skipped.join(", ")}`] : [];
   $("#errors").textContent = [...s.errors, ...skipped].join("\n");
+  put("#events", s.events.map(e => `<li><span class="muted">${esc(when(e.at))}:${esc(e.at.slice(17, 19))}</span> <span class="${e.problem ? "err" : ""}">${esc(e.message)}</span></li>`).join("") || `<li class="empty">Nothing yet since SignalDesk started.</li>`);
+  reportScan(s.events);
   if (!dirty) {
     form.min_market_cap_cr.value = d.filters.min_market_cap_cr;
     form.volume_multiple.value = d.filters.volume_multiple;
     form.only_up.checked = d.filters.only_up;
   }
   announce();
+}
+
+function toast(text, bad = false) {
+  const d = document.createElement("div");
+  d.textContent = text; d.className = bad ? "bad" : "";
+  $("#toasts").append(d);
+  setTimeout(() => d.remove(), 8000);
+}
+// After Scan now: poll faster until the scan reports its result, then show it.
+let scanAsked = null;
+function reportScan(events) {
+  if (!scanAsked) return;
+  const done = events.find(e => e.message.startsWith("Scan finished") && e.at >= scanAsked);
+  if (done) { scanAsked = null; toast(done.message, done.problem); }
+}
+async function followScan() {
+  while (scanAsked) { await new Promise(r => setTimeout(r, 2000)); await load(); }
 }
 
 // One notification per stock per day, and another only when newer news arrives.
@@ -247,12 +273,29 @@ document.querySelector(".tabs").addEventListener("click", (e) => {
   if (b) { history.replaceState(null, "", `#${b.dataset.tab}`); openTab(b.dataset.tab); }
 });
 window.addEventListener("hashchange", () => openTab(location.hash.slice(1)));
-$("#scan").addEventListener("click", async () => { await api("/api/scanner/scan", {method: "POST"}); setTimeout(load, 1500); });
+const OFFLINE = {error: "Can't reach SignalDesk. Is the server running?"};
+$("#scan").addEventListener("click", async () => {
+  const button = $("#scan"), waiting = scanAsked;
+  button.disabled = true;
+  const {data, error} = await api("/api/scanner/scan", {method: "POST"}).catch(() => OFFLINE);
+  button.disabled = false;
+  if (error) return toast(error, true);
+  toast(data.message);
+  scanAsked = data.at;
+  if (!waiting) followScan();
+});
 function notifyLabel() {
   const p = window.Notification ? Notification.permission : "unsupported";
   $("#notify").textContent = {granted: "Notifications on", denied: "Notifications blocked", unsupported: "Notifications unsupported"}[p] || "Turn on notifications";
 }
-$("#notify").addEventListener("click", async () => { if (window.Notification) await Notification.requestPermission(); notifyLabel(); if (snap) announce(); });
+$("#notify").addEventListener("click", async () => {
+  const permission = window.Notification ? await Notification.requestPermission() : "unsupported";
+  notifyLabel();
+  const {data, error} = await api("/api/scanner/notifications", {json: {permission}}).catch(() => OFFLINE);
+  toast(error || data.message, !!error || permission !== "granted");
+  if (permission === "granted") new Notification("SignalDesk notifications are on", {body: "This is what a scanner alert looks like."});
+  await load();
+});
 try { $("#show_failing").checked = localStorage.getItem("scanner_failing") === "1"; } catch {}
 openTab(location.hash.slice(1)); notifyLabel(); loadScopes(); load(); loadHistory();
 setInterval(load, REFRESH_MS); setInterval(loadHistory, 5 * 60000);

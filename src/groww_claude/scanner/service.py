@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import threading
 import time as _time
+from collections import deque
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 
@@ -41,6 +42,13 @@ FAILURES_BEFORE_PAUSE = 3
 MAX_PAUSE = timedelta(minutes=60)
 SKIP_AFTER_FAILURE = timedelta(minutes=15)
 SPLIT_SUSPECT_PCT = 25.0
+ACTIVITY_KEPT = 50
+NOTIFICATION_MESSAGES = {
+    "granted": "Notifications are on. Keep this page open to receive them during market hours.",
+    "denied": "Notifications are blocked. Allow them for this site in your browser's settings.",
+    "default": "Notifications are still off, because the browser's question wasn't answered.",
+    "unsupported": "This browser doesn't support notifications.",
+}
 
 
 class Scanner:
@@ -77,6 +85,9 @@ class Scanner:
         self._paused_until: datetime | None = None
         self.errors: dict[str, str] = {}  # area -> last problem, cleared on success
         self.activity = "Not started"
+        self._events: deque[dict] = deque(maxlen=ACTIVITY_KEPT)  # shown on the page
+        self._scan_requested = False
+        self._news_added = self._stocks_checked = 0  # in the current pass
 
     # ------------------------------------------------------------------ background loop
     @property
@@ -99,13 +110,54 @@ class Scanner:
         self._stop.set()
         self._wake.set()
 
-    def scan_now(self) -> None:
-        """Look for news and new candles at once, forgetting any pause after errors."""
+    def note(self, message: str, level: int = logging.INFO) -> str:
+        """Record something for the user: in the app's log and in the page's activity list."""
+        log.log(level, "Scanner: %s", message)
+        self._events.appendleft(
+            {
+                "at": self.clock().isoformat(),
+                "message": message,
+                "problem": level >= logging.WARNING,
+            }
+        )
+        return message
+
+    def notifications_clicked(self, permission: str) -> str:
+        """The browser owns notifications, so the page reports what its answer was."""
+        message = NOTIFICATION_MESSAGES.get(permission)
+        if message is None:
+            raise ValueError("Unknown notification permission")
+        return self.note(message, logging.INFO if permission == "granted" else logging.WARNING)
+
+    def scan_now(self) -> str:
+        """Look for news and new candles at once, forgetting any pause after errors. Returns
+        the acknowledgement; the result is noted when that scan finishes."""
+        busy = self._run_lock.locked()
+        self._scan_requested = True
         self._news_checked = self._reference_checked = self._paused_until = None
         self._failures = 0
         self._skip_until = {}
         self._wake.set()
         self._start_thread()
+        what = (self.scope() or {}).get("name", "the Nifty 500")
+        if busy:
+            return self.note(f"Scan now: a scan of {what} is already running, so it will refresh")
+        return self.note(f"Scan now: scanning {what} for news and volume")
+
+    def _note_scan_result(self) -> None:
+        problems = list(self.errors.values())
+        shortlisted = sum(
+            r["list"] == MAIN for r in self.rows(self.calendar().session(self.clock()))
+        )
+        done = (
+            f"{_count(self._news_added, 'new announcement')}, "
+            f"{_count(self._stocks_checked, 'stock')} with new candles checked, "
+            f"{shortlisted} on the shortlist"
+        )
+        if problems:
+            self.note(f"Scan finished with problems: {done}. {' '.join(problems)}", logging.WARNING)
+        else:
+            self.note(f"Scan finished: {done}")
 
     def _loop(self) -> None:
         log.info("Scanner started")
@@ -117,15 +169,20 @@ class Scanner:
             except Exception as exc:  # keep the loop alive; the page shows the problem
                 log.exception("Scanner pass failed")
                 self.errors["scanner"] = f"Scan stopped early ({type(exc).__name__}), retrying"
+                self.note(self.errors["scanner"], logging.WARNING)
                 self.activity = "Waiting to retry"
             self._wake.wait(LOOP_SECONDS)
 
     def run_once(self) -> None:
         with self._run_lock, trace.span("scanner.pass"):
+            requested, self._scan_requested = self._scan_requested, False
+            self._news_added = self._stocks_checked = 0
             self._sync_reference()
             self._sync_news()
             self._check_volumes()
             self.activity = "Up to date" if self._paused_until is None else "Paused after errors"
+            if requested:
+                self._note_scan_result()
 
     # ---------------------------------------------------------------- which stocks to scan
     def scope(self) -> dict | None:
@@ -223,6 +280,7 @@ class Scanner:
                 problems.append(f"News ({source.name}): {exc}")
                 continue
             self.store.put(key, now.isoformat())
+            self._news_added += added
             if added:
                 log.info("Scanner: %d new items from %s since %s", added, source.name, start)
         self._report("news", problems)
@@ -309,6 +367,7 @@ class Scanner:
                     return
                 continue
             self._tried[sym] = edge
+            self._stocks_checked += 1
             self._failures, self._paused_until = 0, None
             self.errors.pop("candles", None)
             # Leave the rest of the Groww candle budget to the strategy pages.
@@ -451,7 +510,7 @@ class Scanner:
             if r["list"] == MAIN
         ]
         if picks and (added := self.store.add_picks(session, picks)):
-            log.info("Scanner shortlisted %s", ", ".join(added))
+            self.note(f"Shortlisted {', '.join(added)}")
 
     def snapshot(self) -> dict:
         """Everything the page shows."""
@@ -495,6 +554,7 @@ class Scanner:
                 "running": self.running,
                 "activity": self.activity,
                 "errors": list(self.errors.values()),
+                "events": list(self._events),
                 "news_synced": min(synced) if synced and all(synced) else None,
                 "stocks": len(universe),
                 "volume_checked": len(volumes),
@@ -568,6 +628,10 @@ class Scanner:
             log.warning("Scanner: %s", self.errors[area])
         else:
             self.errors.pop(area, None)
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}{'' if n == 1 else 's'}"
 
 
 def _pct(row, price: float) -> float | None:

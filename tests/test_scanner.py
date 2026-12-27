@@ -346,6 +346,43 @@ def test_history_tracks_later_closes(bench):
     assert (p["price"], p["to_close_pct"], p["to_latest_pct"]) == (102.0, 2.0, 5.0)
 
 
+def test_scan_now_is_acknowledged_and_logged(bench, caplog, monkeypatch):
+    caplog.set_level("INFO")
+    monkeypatch.setattr(bench.scanner, "_start_thread", lambda: None)
+    client = bench.app.test_client()
+    bench.nse.items = [filing(1, "BIG", "23-Dec-2026 09:30:00")]
+    r = client.post("/api/scanner/scan")
+    assert r.status_code == 202 and "scanning the Nifty 500" in r.get_json()["data"]["message"]
+    bench.scanner.run_once()
+    done = (
+        "Scan finished: 1 new announcement, 3 stocks with new candles checked, 1 on the shortlist"
+    )
+    messages = [e["message"] for e in bench.scanner.snapshot()["status"]["events"]]
+    assert messages[0] == done and done in caplog.text and "Shortlisted BIG" in messages
+    bench.scanner.run_once()  # automatic scans don't add a result line
+    assert len(bench.scanner.snapshot()["status"]["events"]) == len(messages)
+
+    bench.candles.down = True
+    bench.now += timedelta(minutes=30)
+    client.post("/api/scanner/scan")
+    bench.scanner.run_once()
+    event = bench.scanner.snapshot()["status"]["events"][0]
+    assert event["problem"] and "Access forbidden" in event["message"]
+
+
+def test_notification_clicks_are_acknowledged_and_logged(bench, caplog):
+    caplog.set_level("INFO")
+    post = lambda p: bench.app.test_client().post(  # noqa: E731
+        "/api/scanner/notifications", json={"permission": p}
+    )
+    assert "Notifications are on" in post("granted").get_json()["data"]["message"]
+    assert "blocked" in post("denied").get_json()["data"]["message"]
+    assert post("<b>").status_code == 400
+    assert "Notifications are on" in caplog.text and "blocked" in caplog.text
+    events = bench.scanner.snapshot()["status"]["events"]
+    assert [e["problem"] for e in events] == [True, False]
+
+
 def test_scan_only_a_watchlist(bench):
     wid = bench.add_watchlist("Mine", ["NSE_OUTSIDE", "NSE_CALM", "BSE_ODD"])
     bench.nse.items = [

@@ -48,8 +48,20 @@ def lookup():
 
 @bp.post("/scan")
 def scan():
-    svc().scanner.scan_now()
-    return ok(), 202
+    """Starts a scan in the background; its result shows up in the activity list."""
+    scanner = svc().scanner
+    at = scanner.clock().isoformat()
+    return ok({"message": scanner.scan_now(), "at": at}), 202
+
+
+@bp.post("/notifications")
+def notifications():
+    """The user clicked the notifications button: {"permission": the browser's answer}."""
+    permission = str((request.get_json(silent=True) or {}).get("permission", ""))
+    try:
+        return ok({"message": svc().scanner.notifications_clicked(permission)})
+    except KNOWN_ERRORS as exc:
+        return fail(str(exc))
 
 
 @bp.get("/history")

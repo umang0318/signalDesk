@@ -441,6 +441,9 @@ high volume**. Plain rules, no LLM; alerts only, no orders. Requirements and ans
   retries with growing gaps; **Scan now** retries at once.
 - **Notifications** need the page open in a browser tab, during market hours: one per stock per
   day, and another only when newer news arrives.
+- **Messages and activity**: clicking the notifications button or **Scan now** shows a message on
+  the page, and another when that scan finishes. Clicks, results and new shortlist entries go to
+  the app log and to *Recent activity* on the page (last 50 since the server started).
 - **Saved shortlists**: each stock as it looked when it first made the list, then the day's
   official close and the latest one.
 - **Market caps and closes** come from NSE's daily file (previous trading day).
