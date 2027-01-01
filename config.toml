@@ -118,6 +118,25 @@ volume_multiple = 2.0
 only_up = true                # price above the previous close
 # routine_categories / routine_text: filings to ignore (defaults in scanner/config.py)
 
+# Terminal scanners (`uv run intraday-scan`): the filters every scan shares.
+[intraday_scan]
+price_min = 10
+price_max = 20000
+avg_volume_min = 1000000      # shares a day, averaged over...
+avg_volume_sessions = 20      # ...this many sessions
+atr_sessions = 14
+atr_min_pct = 2.0             # ATR as % of price
+mcap_min_cr = 30000           # in crore rupees (MCAP_MIN_CR)
+gap_min_pct = 2.0             # gap scan: up or down from the previous close
+preopen_min = 0               # gap scan: pre-open shares needed (PREOPEN_MIN); 0 = not chosen yet
+volradar_multiple = 2.0           # radar: volume so far against the 20-session same-time average
+volradar_min_move_pct = 2.0       # radar: up or down from the previous close (VOLRADAR_MIN_MOVE_PCT)
+candle_requests_per_minute = 30   # radar's share of the Groww limit (/scanner uses up to 60 of 100)
+near_circuit_pct = 1.0        # flag prices within this % of a circuit limit
+sector_move_min = 3           # flag "sector move" from this many results in one sector
+top = 10                      # results shown per scan (the CSV has all)
+history_sessions = 40         # daily candles kept ready for the averages
+
 [prediction_agent]
 # The prediction agent runs as its own process (`uv run prediction-agent serve`, settings in
 # prediction_agent.toml). This app only sends it data over HTTP; env PREDICTION_AGENT_URL wins.

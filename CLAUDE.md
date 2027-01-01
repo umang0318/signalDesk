@@ -48,6 +48,8 @@ nohup uv run groww-claude > server.log 2>&1 &   # background
 kill $(lsof -ti tcp:5050)                # stop
 uv run prediction-agent serve            # the prediction agent, its own process (:5051)
 uv run prediction-agent check            # confirm it uses the Claude subscription login
+uv run intraday-scan run                 # gap scan and volume radar at their own times
+uv run intraday-scan prepare             # daily data + common filters for the next session
 uv run pytest -q                         # tests (all must pass; includes packages/*/tests)
 uv run ruff check . && uv run ruff format .
 uv run pre-commit run --all-files
@@ -72,6 +74,7 @@ Env vars override: `DATABASE_URL`, `DATA_SOURCE`, `FLASK_PORT`, `GROWW_RATE_LIMI
 | `[strategies."<slug>"]` | default values for that strategy's params (e.g. `vwap-reins` `entry` = `vwap_pullback` / `orb_volume`) |
 | `[prediction_agent]` | `url` `http://127.0.0.1:5051` (env `PREDICTION_AGENT_URL` wins), `context_symbols` ["NSE_NIFTY"], `intraday_bars` 24. The agent's own settings are in `packages/prediction-agent/config.toml` |
 | `[scanner]` | News + volume scanner: `enabled` true, `news_sources` ["nse"], check intervals, `requests_per_minute` 60, `lookback_sessions` 20, starting filters (`min_market_cap_cr` 30000, `volume_multiple` 2, `only_up` true) |
+| `[intraday_scan]` | Terminal scanners: `volradar_multiple` 2, `volradar_min_move_pct` 2, `candle_requests_per_minute` 30; common filters: `price_min` 10, `price_max` 20000, `avg_volume_min` 1000000, `avg_volume_sessions` 20, `atr_sessions` 14, `atr_min_pct` 2.0, `mcap_min_cr` 30000, `gap_min_pct` 2, `preopen_min` 0 (= not chosen), `near_circuit_pct` 1, `sector_move_min` 3, `top` 10, `history_sessions` 40 |
 | `[debug]` | `trace` false, `trace_sql` false (env `GROWW_TRACE` / `GROWW_TRACE_SQL` win): execution trace, see DEBUGGING.md |
 | `[logging]` | `level` INFO; `console` true; `file` `logs/groww-claude.log` (`""` = off); `max_bytes` 5 MB; `backup_count` 5; `format`; `[logging.levels]` per-logger overrides (`werkzeug` WARNING, `groww_claude.access` INFO) |
 
@@ -133,6 +136,15 @@ src/groww_claude/
                        calendar.py (holidays, sessions, news window), volume.py (measure),
                        rules.py (evaluate, classify), store.py, service.py (Scanner.run_once,
                        background thread started only by app.main())
+  intraday_scan/       Terminal scanners (`intraday-scan`, spec in new-specs/spec1.md; steps 1-3 of 5
+                       built): config.py, nse_files.py (NseFiles extends scanner's NseClient,
+                       dated files kept in data/nse), actions.py (split/bonus factors),
+                       daily.py (candles source "nse", interval "1day"), indicators.py (ATR),
+                       filters.py, prepare.py (one session, earlier data only), preopen.py,
+                       base.py (Scan registry, Result, rank), gap.py, radar.py,
+                       runner.py (`run`: each scan at its own time), news.py, sectors.py,
+                       output.py (text, CSV, JSON, shortlist), saved.py (what pages read back,
+                       runner lock + messages), cli.py
   prediction.py        Adapter to the standalone prediction agent: build_input() turns
                        cached candles + every forecast/ model (as baselines with walk-
                        forward records) into prediction_agent.contract.PredictionInput
@@ -157,9 +169,9 @@ tests/test_app.py      ~76 tests; tests/test_prediction_agent_page.py adapter + 
 ```
 
 All JSON APIs return `{"data": …, "error": …}`. Routes: `/`, `/watchlists`,
-`/strategies/<slug>`, `/compare`, `/next-open`, `/scanner`, `/prediction-agent`, `/backtest`, `/journal`; `/api/profile|funds|holdings|positions`,
+`/strategies/<slug>`, `/compare`, `/next-open`, `/scanner`, `/intraday-scans`, `/prediction-agent`, `/backtest`, `/journal`; `/api/profile|funds|holdings|positions`,
 `/api/reconnect`, `/api/watchlists[...]` (+ `/import-account`),
-`/api/strategies/<slug>/scan|chart`, `/api/compare`, `/api/next-open`, `/api/scanner[/filters|/watchlist|/lookup|/scan|/notifications|/history]`, `/api/prediction-agent/health|jobs[/<id>]`, `/api/backtest`, `/api/decisions`, `/api/journal[...]`
+`/api/strategies/<slug>/scan|chart`, `/api/compare`, `/api/next-open`, `/api/scanner[/filters|/watchlist|/lookup|/scan|/notifications|/history]`, `/api/intraday-scans`, `/api/prediction-agent/health|jobs[/<id>]`, `/api/backtest`, `/api/decisions`, `/api/journal[...]`
 (+ `PUT /<id>`, `POST /<id>/product`).
 
 ## Features and their exact behaviour
@@ -256,6 +268,19 @@ catches up on news from the last successful sync and prepares the next session. 
 NSE failure as "no news": raise NseError so it shows on the page. User-facing events go through
 `Scanner.note()` (app log + the page's Recent activity). Tests call `run_once()`;
 `create_app()` must not start the thread. Volume checks use at most `requests_per_minute`.
+
+**Intraday scans page** (`/intraday-scans`, sidebar under Analysis; `web/intraday.py`): shows the
+JSON files `intraday-scan` saves in `data/scans/<day>/` through `intraday_scan/saved.py`. It only
+reads: it must never start a scan or write there. New scans appear by themselves (`Scan.title`):
+a multi-select dropdown (unticked ones are remembered in the browser), a panel per ticked scan and
+"In all ticked scanners" (tickers in the newest result of each). The page never names a scan.
+Only one `intraday-scan run` at a time (`RunnerStatus` lock).
+
+**Intraday scanners** (`intraday-scan`, run in the terminal): never use Groww's or NSE's past prices
+across a split or bonus without `actions.adjust`; neither source is adjusted, and NSE's pre-open
+`previousClose` isn't either (use price minus change). `prepare()` must only read files dated
+before the session. They must run without the web app (a test checks). A scan sets its own
+times (`first_run`, `every`, `last_run`); `runner.py` never names a scan. Groww keys come from env/.env only (`cli.env_credentials`).
 
 **Prediction agent** (`/prediction-agent`, sidebar under Analysis): a Claude agent
 (Agent SDK) predicts each ticker's next open with range, confidence and reasoning. The agent

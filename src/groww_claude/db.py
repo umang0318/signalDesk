@@ -228,6 +228,18 @@ class ScannerPick(Base):
     url: Mapped[str] = mapped_column(Text, default="")
 
 
+class PreopenSnapshot(Base):
+    """A stock's pre-open result, saved daily because NSE only shows the latest session."""
+
+    __tablename__ = "preopen_snapshots"
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(40), primary_key=True)
+    price: Mapped[float] = mapped_column(Float)
+    previous_close: Mapped[float] = mapped_column(Float)  # adjusted for splits and bonuses
+    quantity: Mapped[float] = mapped_column(Float)
+    captured_at: Mapped[datetime] = mapped_column(DateTime)  # IST, naive
+
+
 def make_engine(url: str) -> Engine:
     if url.startswith("sqlite:///"):
         db_file = url.removeprefix("sqlite:///")

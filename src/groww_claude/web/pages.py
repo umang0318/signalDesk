@@ -61,6 +61,11 @@ def scanner():
     return render_template("scanner.html", page="scanner")
 
 
+@bp.get("/intraday-scans")
+def intraday_scans():
+    return render_template("intraday_scans.html", page="intraday-scans")
+
+
 @bp.get("/backtest")
 def backtest():
     return render_template("backtest.html", page="backtest", strategies=all_strategies())

@@ -1,8 +1,8 @@
 # Spec 1: gap and volume scanner
 
-**Status: awaiting Umang's approval. Nothing has been built.** Plan dated 2026-12-27.
+**Status: approved by Umang on 2026-12-27.** Steps 1 to 3 are built, plus a read-only SignalDesk page for the results (Umang on 2026-12-27: "it should be modular and run on its own", so `intraday-scan run` does every scan at its own time); work stops after each step for review.
 
-**Still open:** where to save pre-open data, in a new `preopen_snapshots` table (recommended) or in extra columns on `scanner_daily`. See [Database](#database).
+**Decided:** pre-open data goes into a new `preopen_snapshots` table, with no migration tool for now. See [Database](#database).
 
 Contents: [Part 1, the original request](#part-1-original-request) and [Part 2, the build plan](#part-2-build-plan). Where they differ, the plan's [Decisions](#decisions-needed) table says so.
 
@@ -71,22 +71,22 @@ Both scanners can be built on the existing Groww client and database. The main g
 | # | Decision | Recommendation | Why |
 | --- | --- | --- | --- |
 | 1 | Relation to the existing `/scanner` page | New separate module; `/scanner` stays exactly as it is | `/scanner` wants news and rising stocks only. The new one covers both directions and adds liquidity and ATR filters. It reuses `/scanner`'s NSE download, holiday, news and volume code. |
-| 2 | Where to save pre-open data (**open**) | One new table, `preopen_snapshots`; no existing table changes | See [Database](#database) |
+| 2 | Where to save pre-open data | One new table, `preopen_snapshots`; no existing table changes | See [Database](#database) |
 | 3 | Settings file (request says config.yaml) | A new section in the existing `config.toml` | One settings file for the whole app |
 | 4 | API keys | New commands accept keys only from environment variables, including the git-ignored `.env`. The existing app keeps reading the `keys` file. | Umang needs to copy the two Groww values into `.env` |
 | 5 | Share of Groww candle requests | 30 a minute for the radar | `/scanner` uses up to 60 of the app's own limit of 100, leaving 10 for strategy pages |
 | 6 | Ranking the gap scan at first | Pre-open quantity as a % of 20-day average daily volume | True pre-open relative volume needs about 20 days of saved snapshots. The scan switches over once they exist. |
-| 7 | Stock universe | Current Nifty 500 | 148 of its stocks pass the price, volume, ATR, market cap and trade-to-trade filters on 24 December data. All NSE stocks would add only 2. |
+| 7 | Stock universe | Current Nifty 500 | 147 of its stocks pass the price, volume, ATR, market cap and trade-to-trade filters on 24 December data. All NSE stocks would add only about 2. |
 
 ## Database
 
-**Option A, recommended: a new `preopen_snapshots` table.** One row per stock per day.
+**Option A, chosen: a new `preopen_snapshots` table.** One row per stock per day.
 
 | Column | Meaning |
 | --- | --- |
 | `day`, `symbol` | Unique key |
 | `price` | Pre-open (equilibrium) price |
-| `previous_close` | NSE's previous close, adjusted for events such as splits |
+| `previous_close` | Previous close adjusted for splits and bonuses, worked out as pre-open price minus NSE's reported change (NSE's own "previous close" is not adjusted) |
 | `quantity` | Pre-open traded quantity |
 | `captured_at` | When the snapshot was saved |
 
@@ -119,7 +119,7 @@ Either way, the data must be saved daily because NSE only shows the latest sessi
 | Free float | Not available. NSE refused the stock-quote request, and AMFI's file lacks it. | Show "not available" |
 | Live Groww prices and exact circuit limits | Not confirmed. Login was refused on 27 December, probably because the key needs daily approval. The key was refused live prices in November. | Work from 5-minute candles. Use live prices only if a test succeeds. |
 | Circuit limits without live access | Partly available. NSE publishes bands of 2, 5, 10 or 20%, but lists many stocks as "No Band". | Calculate from the band and previous close; show "no fixed band" for the rest |
-| Sector index for every stock | Partly available. No matching NSE index found for Capital Goods, Consumer Services, Power, Services, Construction, Telecom, Textiles or Diversified: 41 of the 148 stocks. | Show "no sector index" |
+| Sector index for every stock | Partly available. No matching NSE index found for Capital Goods, Consumer Services, Power, Services, Construction, Telecom, Textiles or Diversified: about 41 of the 147 stocks. | Show "no sector index" |
 | Sector change at 9:12 | Not confirmed; needs a check on a trading morning | Show "not available" if NSE has not updated it |
 | Sector indices during past days | Partly available. Groww lists Auto, IT, Metal, Pharma, FMCG, Realty, Media, Financial Services and banks; their candles are untested. | Radar replay leaves other sectors blank |
 | Past Nifty 500 membership | No dated list found | Replay uses today's list and says so |
@@ -134,6 +134,10 @@ Either way, the data must be saved daily because NSE only shows the latest sessi
 - **Pre-open, since 7 September 2026:** order entry closes at a random moment between 9:08 and 9:10, and matching ends by 9:12. The gap scan runs just after 9:12 and stops with an error if the snapshot is not from today.
 - **Closing auction, since 7 December 2026:** normal trading runs to 3:30 pm and an auction follows. The previous close comes from NSE's official file, not the last candle.
 - **Volume after 3:15 pm:** Reliance candles from 2 and 4 December show almost no trading from 3:15 to 3:25 pm under the earlier auction timings. The radar stops at 3:15 pm to avoid comparing unlike days. The same mismatch can inflate `/scanner`'s late readings until about 5 January 2027.
+
+### Splits and bonuses
+
+Found during step 1: neither NSE's daily files nor the saved Groww candles are adjusted. A 1:1 bonus looks like a 50% fall and doubled volume. Earlier prices and volumes are rescaled using NSE's corporate actions list. Rights issues and demergers have no exact ratio, so their overnight jump is left out of the ATR and the stock is flagged.
 
 ### Sources of each item
 
@@ -150,12 +154,12 @@ NSE's pre-open, index and announcement pages are not documented for programs and
 
 ### Radar speed
 
-- At 30 requests a minute, 148 stocks take about 5 minutes. The first complete list arrives around 9:25, and a reading can be about 5 minutes old. Each row shows its candle time.
-- If live prices work, three requests find the stocks that have moved 2%, and only those need candles. Over the last 20 sessions, 19 to 66 of the 148 closed at least 2% up or down.
+- At 30 requests a minute, 147 stocks take about 5 minutes. The first complete list arrives around 9:25, and a reading can be about 5 minutes old. Each row shows its candle time.
+- If live prices work, three requests find the stocks that have moved 2%, and only those need candles. Over the last 20 sessions, 20 to 66 of the 147 closed at least 2% up or down.
 
 ### Expected gap results
 
-Expect a short list, not a full top 10. On each of the last 20 sessions, 0 to 6 of the 148 stocks opened with a 2% gap, before any quantity filter. The count uses the stocks that pass the filters now.
+Expect a short list, not a full top 10. On each of the last 20 sessions, 0 to 6 of the 147 stocks opened with a 2% gap, before any quantity filter. The count uses the stocks that pass the filters now.
 
 ### Replay without look-ahead
 

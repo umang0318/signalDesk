@@ -17,6 +17,7 @@ dependencies = [
 
 [project.scripts]
 groww-claude = "groww_claude:main"
+intraday-scan = "groww_claude.intraday_scan.cli:main"
 
 [tool.uv.workspace]
 members = ["packages/prediction-agent"]

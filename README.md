@@ -241,6 +241,9 @@ src/groww_claude/
   scanner/           News + volume scanner: nse.py (public NSE data), news.py (news source
                      registry, routine filter), calendar.py, volume.py, rules.py, store.py,
                      service.py (catch-up, background loop, page data)
+  intraday_scan/     Terminal scanners (`intraday-scan`): nse_files.py (dated NSE files, AMFI),
+                     actions.py (splits, bonuses), daily.py (daily candles), indicators.py,
+                     filters.py, prepare.py, preopen.py, gap.py, radar.py, runner.py, cli.py
   portfolio.py       Rules across tickers (daily loss cap), used by backtests and live scans
   marketdata.py      Candle sources (registry) + database cache (incremental downloads)
   broker.py          Read-only Groww client: rate limits per request type, retries
@@ -449,6 +452,95 @@ high volume**. Plain rules, no LLM; alerts only, no orders. Requirements and ans
 - **Market caps and closes** come from NSE's daily file (previous trading day).
 - Settings: `config.toml` `[scanner]`. A news site = a class with `fetch(start, end)` registered
   with `register_news_source` in `scanner/news.py`.
+
+## Intraday scanners (terminal)
+
+Gap scanner and volume radar for NSE intraday trading: they only find and alert, never order.
+Request and plan: `new-specs/spec1.md`. **Built so far: steps 1 to 3 (daily data, filters, gap scan, volume radar).**
+They run on their own: SignalDesk (the web app) doesn't need to be open.
+
+```bash
+uv run intraday-scan run                         # everything, at the right times, until Ctrl-C
+uv run intraday-scan radar                       # one volume radar round, 9:20 to 15:15
+uv run intraday-scan prepare                     # the next session (today until the close)
+uv run intraday-scan prepare --date 2026-12-10   # a past session, with only earlier data
+uv run intraday-scan gap                         # after 9:12 on a trading day
+uv run intraday-scan shortlist PAYTM BOSCHLTD    # the 1 to 3 names you chose for the day
+```
+
+### Running by itself (`run`)
+
+- Start it once, before 8:45 on a trading day or the evening before, and leave it. It skips weekends
+  and NSE holidays and carries on the next session until you press Ctrl-C.
+- **8:45** checks the Groww login and downloads missing past candles. **9:12** gap scan (saves the
+  pre-open quantities). **9:20 to 15:15** volume radar every 5 minutes.
+- **Every trading day** approve the API key on Groww. Once, put `GROWW_API_KEY` and
+  `GROWW_API_SECRET` in `.env`. The gap scan needs neither.
+- A failure is shown and tried again after 1, 2, 4... up to 15 minutes. The other scan carries on.
+- The computer must stay awake and online: `caffeinate -i uv run intraday-scan run` stops it from
+  sleeping while the lid is open. After a sleep it continues with the newest round.
+- Started late, it runs the gap scan at once and joins the radar at the current time.
+
+### Volume radar
+
+- **Rules**: passes the common filters, volume since 9:15 at least `volradar_multiple` (2x) the average
+  by the same time over the last 20 sessions, and at least `volradar_min_move_pct` (2%) up or down
+  from NSE's previous close. Past volumes and prices are adjusted for splits and bonuses.
+- **Data**: closed 5-minute Groww candles from the shared cache, at most `candle_requests_per_minute`
+  (30) requests. If the key can read live prices, only stocks that have moved are checked. If not,
+  all are, which takes 4 to 5 minutes a round. "Up to" is the end of the last candle counted.
+- **Stops at 15:15**: until 6 Dec 2026 F&O stocks had an earlier closing auction, so later volumes
+  aren't comparable.
+- **Old or missing candles**: named under the table. If more than 10% of the stocks checked (and
+  more than 2) can't be read, the round stops with an error.
+- **Saved**: `radar.csv` (newest round) and `radar_all.csv` (every round of the day).
+
+### Gap scan
+
+- **When**: just after 9:12, once pre-open orders are matched. NSE keeps the result until about 9:00
+  on the next trading day, so a later run still works. **It must run every trading day** (`run` does
+  this): that is what saves the pre-open quantities. A missed day can't be recovered.
+- **Rules**: passes the common filters and opens at least `gap_min_pct` (2%) away from the previous
+  close, which is adjusted for a split or bonus effective that day.
+- **`preopen_min`** is 0 (not chosen), so nothing is dropped for low pre-open quantity. Choose it
+  after 2 to 3 weeks of saved sessions (table `preopen_snapshots`).
+- **Ranking**: pre-open quantity as % of average daily volume, until 20 earlier sessions are saved.
+  Then pre-open quantity against its own 20-session average.
+- **CANDIDATE** = a non-routine NSE filing since the previous close. This uses `/scanner`'s list of
+  routine filings, so an unimportant filing can still count: read the headline.
+- **Columns**: Nifty and sector are opening changes. `n/a` = NSE hasn't updated them; `no index` =
+  no matching sector index. Band `none` = no fixed circuit limit.
+- **Saved**: every result in `data/scans/<session>/gap.csv`, your names in `shortlist.csv`.
+
+A new scan = a `Scan` subclass with `@register` in its own `intraday_scan/` module (see `base.py`).
+With `first_run` (and `every`, `last_run`) set, `run` includes it too.
+
+### Daily data and filters (`prepare`)
+
+The gap scan does this step itself; run it alone to see the filters.
+
+- **When**: any time after NSE publishes the last session's files (in the evening) and before the
+  session. If a file isn't out or looks wrong, the command stops with an error.
+- **Output**: how many Nifty 500 stocks pass each filter, stocks that can't be judged, flags, and
+  every stock with its reasons in `data/scans/<session>/stocks.csv`.
+- **Filters** (`config.toml` `[intraday_scan]`): price ₹10 to 20,000, 20-session average volume above
+  10 lakh, ATR(14) at least 2% of price, market cap at least ₹30,000 crore, not trade-to-trade. A
+  missing market cap is flagged and doesn't drop the stock.
+- **Flags**: ASM/GSM stage, splits and other corporate actions, missing data.
+- **Splits and bonuses**: NSE's files aren't adjusted, so earlier prices and volumes are rescaled.
+  For rights issues and demergers only the overnight jump is left out of the ATR.
+- **Storage**: NSE's dated files in `data/nse` (downloaded once), daily candles in the `candles`
+  table (source `nse`, interval `1day`). `preopen_snapshots` holds each day's pre-open results.
+- **No Groww login**: this step uses NSE and AMFI only. The radar reads `GROWW_API_KEY` and
+  `GROWW_API_SECRET` from environment variables or `.env`, never from the `keys` file.
+- **Past dates** use today's Nifty 500 members, because NSE has no dated list.
+- In SignalDesk: **Intraday scans** (`/intraday-scans`, under Analysis) shows the newest saved
+  results, the shortlist, whether the scanner is running and its last messages, and earlier
+  sessions. Tick the scanners you want at the top: each gets its own panel, and "In all ticked
+  scanners" lists the tickers found by every one of them. It reads `<scan>.json` files in `data/scans/<date>/` and never starts a scan, so
+  `intraday-scan run` must be running for new results; SignalDesk itself can be closed.
+- Only one `intraday-scan run` can run at a time.
+- Log: `logs/intraday-scan.log`.
 
 ## Backtest charges
 

@@ -1,0 +1,166 @@
+{% extends "base.html" %}
+{% block title %}Intraday scans · {{ app_name }}{% endblock %}
+{% block head %}
+<style>
+  td.news { text-align:left; white-space:normal; min-width:220px; max-width:400px; }
+  .flags { display:flex; gap:4px; flex-wrap:wrap; margin-top:4px; max-width:260px; }
+  .flags .pill { white-space:normal; border-radius:8px; font-size:11px; padding:1px 7px; text-align:left; }
+  .pill.good { color:var(--good); border-color:var(--good); background:var(--good-bg); }
+  .state { display:inline-flex; align-items:center; gap:7px; font-weight:600; }
+  .state::before { content:""; width:9px; height:9px; border-radius:50%; background:var(--muted); }
+  .state.on::before { background:var(--good); }
+  .note { font-size:12px; color:var(--muted); margin:0 0 8px; }
+  .notes { font-size:12px; color:var(--muted); margin:10px 0 0; padding-left:18px; }
+  code { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:1px 6px; user-select:all; }
+  .pick { position:relative; width:210px; }
+  .pick summary { list-style:none; display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:14px;
+                  color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:5px 10px; cursor:pointer; }
+  .pick summary::-webkit-details-marker { display:none; }
+  .pick summary::after { content:"▾"; color:var(--muted); } .pick[open] summary::after { content:"▴"; }
+  .pick summary span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .pick .menu { position:absolute; z-index:10; top:calc(100% + 4px); left:0; min-width:100%; max-height:320px; overflow-y:auto; padding:6px;
+                background:var(--card); border:1px solid var(--line); border-radius:8px; box-shadow:0 4px 16px rgba(0,0,0,.18); }
+  .pick label { display:flex; align-items:center; gap:8px; padding:6px 8px; border-radius:6px; font-size:14px; color:var(--text); white-space:nowrap; cursor:pointer; }
+  .pick label:hover { background:var(--bg); }
+  .pick input { width:auto; margin:0; accent-color:var(--accent); }
+  .pick button { width:100%; margin-top:4px; }
+  #messages { list-style:none; margin:8px 0 0; padding:0; max-height:220px; overflow-y:auto; font-size:13px; }
+  #messages li { padding:3px 0; white-space:pre-wrap; }
+</style>
+{% endblock %}
+{% block body %}
+<header><h1>Intraday scans</h1>
+  <span class="muted">Results saved by the <b>intraday-scan</b> command. Alerts only.</span></header>
+<main>
+  <section class="wide" id="status">
+    <div class="row" style="align-items:center;justify-content:space-between">
+      <span id="state" class="state">Loading…</span>
+      <div class="field">Scanners to show
+        <details class="pick" id="pick"><summary aria-label="Scanners to show"><span id="picked"></span></summary>
+          <div class="menu"><div id="picks"></div><button type="button" id="all">Select all</button></div></details></div>
+      <label class="field">Session<select id="day" style="width:190px"></select></label>
+    </div>
+    <p class="note" id="hint" style="margin:8px 0 0"></p>
+    <p class="err" id="error" style="margin:6px 0 0"></p>
+    <details style="margin-top:10px"><summary>Scanner messages</summary><ul id="messages"></ul></details>
+  </section>
+  <section class="wide" id="common"></section>
+  <section class="wide" id="shortlist"></section>
+  <div id="scans" style="display:contents"></div>
+</main>
+{% endblock %}
+{% block scripts %}
+<script>
+const REFRESH_MS = 20000;
+let snap = null;
+// Remembers the scanners you unticked, so one added later starts ticked.
+let hidden = new Set();
+try { hidden = new Set(JSON.parse(localStorage.getItem("intraday_scans_hidden")) || []); } catch {}
+let chosen = "";  // "" = follow the newest session
+const dayName = (iso) => new Date(iso + "T00:00").toLocaleDateString("en-IN", {weekday: "short", day: "numeric", month: "short", year: "numeric"});
+const num = (v) => typeof v === "number";
+const pct = (v, none = "—") => num(v) ? `<td class="${pnlCls(v)}">${v > 0 ? "+" : ""}${v.toFixed(2)}%</td>` : `<td class="muted">${esc(v ?? none)}</td>`;
+const link = (url, text) => /^https:\/\//.test(url || "") ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>` : esc(text);
+const put = (el, html) => { if (el._html !== html) { el._html = html; el.innerHTML = html; } };
+
+const newsCell = (r) => `<td class="news"><span class="pill ${r.candidate === "yes" ? "good" : ""}">${r.candidate === "yes" ? "Candidate" : esc(r.news_status)}</span>
+        ${r.news ? `<div style="margin-top:4px">${link(r.news_url, r.news)}</div>` : ""}</td>`;
+const time = (report) => esc(report.as_of.slice(11, 16));
+
+// Tickers in the newest results of every ticked scanner, best ranks first.
+function commonHtml(scans) {
+  const title = (n) => `<h2>In all ${scans.length} ticked scanners${n == null ? "" : `: ${n}`}</h2>`;
+  if (scans.length < 2) return `<h2>In all ticked scanners</h2><span class="muted">Tick at least two scanners to see the tickers they share.</span>`;
+  const missing = scans.filter(s => !s.report);
+  if (missing.length) return `${title()}<span class="muted">Can't compare yet: no result for this session from ${esc(missing.map(s => s.title).join(", "))}.</span>`;
+  const found = scans.map(s => new Map(s.report.results.map(r => [r.symbol, r])));
+  const rows = [...found[0].keys()].filter(k => found.every(f => f.has(k))).map(k => found.map(f => f.get(k)));
+  const ranks = (row) => row.reduce((sum, r) => sum + r.rank, 0);
+  rows.sort((a, b) => ranks(a) - ranks(b));
+  const newest = scans.reduce((best, s, i) => s.report.as_of > scans[best].report.as_of ? i : best, 0);
+  const note = `<p class="note">Compares each scanner's newest result: ${scans.map(s => `${esc(s.title)} at ${time(s.report)}`).join(", ")}. News and price are from the latest of them.</p>`;
+  if (!rows.length) return `${title(0)}${note}<span class="muted">No ticker is in all of them.</span>`;
+  return `${title(rows.length)}${note}<div class="table-wrap"><table><thead><tr><th>Symbol</th><th>Price ₹</th>
+    ${scans.map(s => `<th>${esc(s.title)} (${esc(s.report.rank_label)})</th>`).join("")}<th class="l">News</th></tr></thead><tbody>
+    ${rows.map(row => `<tr><td title="${esc(row[newest].name)}"><b>${esc(row[newest].symbol)}</b><br><span class="muted" style="font-size:12px">${esc(row[newest].sector)}</span></td>
+      <td>${fmt(row[newest].price)}</td>${row.map(r => `<td><b>${r.relative_volume.toFixed(2)}</b><br><span class="muted" style="font-size:12px">Rank ${r.rank}, day <span class="${pnlCls(r.day_change_pct)}">${r.day_change_pct > 0 ? "+" : ""}${r.day_change_pct.toFixed(2)}%</span></span></td>`).join("")}${newsCell(row[newest])}</tr>`).join("")}</tbody></table></div>`;
+}
+function table(report) {
+  const timed = report.results.some(r => r.candle_time);
+  return `<div class="table-wrap"><table><thead><tr><th>Symbol</th><th>Gap</th><th>Day change</th>
+    <th>Volume (${esc(report.rank_label)})</th>${timed ? '<th title="End of the last candle used">Up to</th>' : ""}<th class="l">News</th>
+    <th>Price ₹</th><th>Nifty 50</th><th>Sector</th><th>ATR</th><th>Price band</th></tr></thead><tbody>
+    ${report.results.slice(0, snap.top).map(r => `<tr><td title="${esc(r.name)}"><b>${esc(r.symbol)}</b> <span class="muted">${esc(r.size.replace(" Cap", ""))}</span><br>
+      <span class="muted" style="font-size:12px">${esc(r.sector)}</span>
+      ${r.flags ? `<div class="flags">${r.flags.split("; ").map(f => `<span class="pill warn">${esc(f)}</span>`).join("")}</div>` : ""}</td>
+      ${pct(r.gap_pct)}${pct(r.day_change_pct)}<td><b>${r.relative_volume.toFixed(2)}</b></td>
+      ${timed ? `<td>${esc(r.candle_time || "—")}</td>` : ""}
+      ${newsCell(r)}
+      <td>${fmt(r.price)}</td>${pct(r.nifty_change_pct)}${pct(r.sector_change_pct)}
+      <td>${num(r.atr_pct) ? r.atr_pct.toFixed(2) + "%" : "—"}</td>
+      <td>${num(r.price_band_pct) ? r.price_band_pct + "%" : "None"}</td></tr>`).join("")}</tbody></table></div>`;
+}
+function scanHtml(s) {
+  const r = s.report;
+  const when = s.first_run ? `Runs ${s.every_minutes ? `every ${s.every_minutes} minutes from` : "once at"} ${s.first_run}.` : "Runs only when you start it.";
+  if (!r) return `<h2>${esc(s.title)}</h2><span class="muted">No result for this session. ${when}</span>`;
+  const found = r.results.length, shown = found > snap.top ? `, top ${snap.top} shown` : "";
+  return `<h2><span>${esc(s.title)}: ${found} found${shown}</span><span class="${s.late ? "pill warn" : "muted"}" style="font-weight:400;font-size:13px">As of ${time(r)}${s.late ? ", no newer round" : ""}</span></h2>
+    <p class="note">${when} Ranked by volume.</p>
+    ${r.results.length ? table(r) : `<span class="muted">Nothing passed the rules in this round.</span>`}
+    ${r.notes.length ? `<ul class="notes">${r.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}`;
+}
+function render() {
+  const d = snap, ticked = d.scans.filter(s => !hidden.has(s.name));
+  $("#error").textContent = "";
+  $("#state").textContent = d.running ? "Scanner is running" : "Scanner isn't running";
+  $("#state").className = `state${d.running ? " on" : ""}`;
+  const old = d.day && d.day !== d.today ? `These are the results for ${esc(dayName(d.day))}, not today. ` : "";
+  put($("#hint"), old + (d.running ? "This page updates by itself." :
+    `To start it, run <code>caffeinate -i uv run intraday-scan run</code> in Terminal, in the groww-claude folder.`));
+  put($("#day"), `<option value="">Newest</option>` + d.days.map(x => `<option value="${x}">${esc(dayName(x))}</option>`).join(""));
+  $("#day").value = chosen;
+  put($("#messages"), d.messages.map(m => `<li><span class="muted">${esc(dayName(m.at.slice(0, 10)))} ${esc(m.at.slice(11, 16))}</span> <span class="${m.text.includes("FAILED") ? "err" : ""}">${esc(m.text)}</span></li>`).join("") || `<li class="muted">Nothing yet.</li>`);
+  put($("#shortlist"), `<h2>Shortlist</h2>` + (d.shortlist.length
+    ? `<div class="table-wrap"><table><thead><tr><th>Symbol</th><th class="l">Found by</th><th>Chosen at</th></tr></thead><tbody>${d.shortlist.map(s => `<tr><td><b>${esc(s.symbol)}</b></td><td class="l">${esc(s.found_by)}</td><td>${esc(s.chosen_at.slice(11, 16))}</td></tr>`).join("")}</tbody></table></div>`
+    : `<span class="muted">Nothing shortlisted for this session. To save 1 to 3 names, run <code>uv run intraday-scan shortlist SYMBOL SYMBOL</code> in Terminal.</span>`));
+  put($("#picks"), d.scans.map(s => `<label title="${esc(s.help)}"><input type="checkbox" value="${esc(s.name)}"> ${esc(s.title)}</label>`).join(""));
+  document.querySelectorAll("#picks input").forEach(i => i.checked = !hidden.has(i.value));
+  $("#picked").textContent = ticked.length === d.scans.length ? `All scanners (${ticked.length})`
+    : ticked.length === 1 ? ticked[0].title : `${ticked.length} of ${d.scans.length} scanners`;
+  $("#all").hidden = ticked.length === d.scans.length;
+  put($("#common"), commonHtml(ticked));
+  const root = $("#scans");
+  for (const s of d.scans) {
+    let el = document.getElementById(`scan-${s.name}`);
+    if (!el) { el = document.createElement("section"); el.className = "wide"; el.id = `scan-${s.name}`; root.append(el); }
+    el.hidden = hidden.has(s.name);
+    put(el, scanHtml(s));
+  }
+}
+async function load() {
+  const asked = chosen;
+  const {data, error} = await api(`/api/intraday-scans${asked ? `?day=${asked}` : ""}`).catch(() => ({error: "Can't reach SignalDesk. Is the server running?"}));
+  if (asked !== chosen) return;
+  if (error) $("#error").textContent = error; else { snap = data; render(); }
+}
+function show(names) {
+  hidden = names;
+  try { localStorage.setItem("intraday_scans_hidden", JSON.stringify([...hidden])); } catch {}
+  render();
+}
+$("#picks").addEventListener("change", (e) => {
+  const names = new Set(hidden);
+  if (e.target.checked) names.delete(e.target.value); else names.add(e.target.value);
+  show(names);
+});
+$("#all").addEventListener("click", () => show(new Set()));
+// The list closes on a click elsewhere or Escape, and stays open while ticking.
+document.addEventListener("click", (e) => { if (!e.target.closest("#pick")) $("#pick").open = false; });
+$("#pick").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { $("#pick").open = false; $("#pick summary").focus(); }
+});
+$("#day").addEventListener("change", (e) => { chosen = e.target.value; load(); });
+load(); setInterval(load, REFRESH_MS);
+</script>
+{% endblock %}

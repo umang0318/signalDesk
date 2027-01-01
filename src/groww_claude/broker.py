@@ -28,6 +28,10 @@ class BrokerError(RuntimeError):
     """A sanitised error safe to show in the UI (never contains credentials)."""
 
 
+class LoginError(BrokerError):
+    """Groww refused the login, usually because the key isn't approved for the day."""
+
+
 def _default_client_factory(creds: Credentials) -> Any:
     from growwapi import GrowwAPI
 
@@ -153,7 +157,7 @@ class ReadOnlyGroww:
                 except Exception as exc:  # noqa: BLE001
                     self._client = None
                     log.error("Groww login failed: %s", _describe(exc, during_auth=True))
-                    raise BrokerError(_describe(exc, during_auth=True)) from None
+                    raise LoginError(_describe(exc, during_auth=True)) from None
             return self._client
 
     def _call(self, name: str, *args: Any, **kwargs: Any) -> Any:
